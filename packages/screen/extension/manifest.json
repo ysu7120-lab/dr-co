@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Dr.Co 컨텍스트",
+  "version": "0.1.0",
+  "description": "지금 보고 있는 페이지를 Dr.Co 에게 물을 때만, 그 순간의 주소·제목·선택 영역을 내 PC의 Dr.Co 로 보냅니다.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2uc8o5fyvrkg/FX47mKayu/oCNnO809EkBuZzBXYJQvdEzJ0VrmDN6/yFI2UTzLPVRcifjLyehwBHCCZqtG83x7z3rW4u74ZadWX3KeGM9OQQzcvS/xNsYYlCnhwWdra8jMoRyTwwDhCLecULeE6inuC1CGcNCHX9gvNlSPRQ5NWpaJO3JR5rHMLFQPHVyDqf7uIN++V2+uJrpAoEFtYk3oF2e2QxsITw4j53ifjaGEev7Sz51FM1P2nggzuTKNddQWDdldV16b1TfGJl9psI/FZvx9hUplgciHzVITjsmx80KGQiD0KPNu4VUohkdzclX8LpKpYPg5jdUZYhs/qQwIDAQAB",
+  "minimum_chrome_version": "110",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "contextMenus"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Dr.Co 에게 이 페이지 묻기"
+  },
+  "commands": {
+    "ask-drco": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Period"
+      },
+      "description": "Dr.Co 에게 이 페이지 묻기"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@drco/assistant",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@drco/agent-core": "*",
+    "@drco/map": "*",
+    "@drco/upkeep": "*",
+    "@drco/workspace": "*",
+    "zod": "^4.6.7"
+  }
+}

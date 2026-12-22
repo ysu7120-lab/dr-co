@@ -1,0 +1,21 @@
+import { openMap } from "../src/index.js";
+import { redactSecrets } from "@drco/workspace";
+const db = openMap(process.argv[2] as string);
+const q = (sql: string, ...a: unknown[]) => db.prepare(sql).all(...(a as never[])) as Record<string, unknown>[];
+console.log("== 문서·특수 형식 파일 수(확장자별, 상태별)");
+for (const r of q("SELECT ext, status, COALESCE(reason,'') AS reason, COUNT(*) AS n FROM files WHERE ext IN ('hwp','hwpx','doc','docx','xls','xlsx','pptx','ppt','pdf','db','sqlite','sqlite3') GROUP BY ext, status, reason ORDER BY ext")) console.log(JSON.stringify(r));
+console.log("== 색인된 글자 수 상위 확장자");
+for (const r of q("SELECT ext, COUNT(*) AS files, SUM(text_len) AS chars, SUM(chunk_count) AS chunks FROM files WHERE status='indexed' GROUP BY ext ORDER BY chars DESC LIMIT 8")) console.log(JSON.stringify(r));
+console.log("== 앞부분만 색인 / 조각 상한 / 비밀 가림 기록이 있는 파일");
+console.log(JSON.stringify(q("SELECT SUM(note LIKE '%앞부분만%') AS truncated, SUM(note LIKE '%조각 수 상한%') AS chunk_cap, SUM(note LIKE '%비밀%') AS redacted_files, SUM(note LIKE '%euc-kr%') AS euckr FROM files")[0]));
+console.log("== 제외 규칙에 걸려야 하는 이름이 색인에 있는가(0이어야 한다)");
+console.log(JSON.stringify(q("SELECT COUNT(*) AS n FROM files WHERE lower(name) IN ('.env','id_rsa','auth.json') OR lower(name) LIKE '.env.%' OR lower(name) LIKE '%.pem' OR lower(name) LIKE '%.key' OR rel_path LIKE '%/node_modules/%' OR rel_path LIKE '%/.git/%' OR rel_path LIKE '%/.venv%'")[0]));
+console.log("== 저장된 조각에 비밀 형태가 남아 있는가 (가리기 후 재검사, 0이어야 한다)");
+let leaked = 0, scanned = 0;
+for (const r of db.prepare("SELECT text FROM chunks").iterate() as Iterable<{ text: string }>) { scanned++; if (redactSecrets(r.text).count > 0) leaked++; }
+console.log(JSON.stringify({ scanned, leaked }));
+console.log("== 프로젝트 요약");
+console.log(JSON.stringify(q("SELECT kind, COUNT(*) AS n FROM projects GROUP BY kind")));
+console.log(JSON.stringify(q("SELECT name, kind, file_count FROM projects ORDER BY file_count DESC LIMIT 6").map((r) => `${r.name}(${r.kind},${r.file_count})`)));
+console.log("== 테이블 크기");
+console.log(JSON.stringify(q("SELECT (SELECT COUNT(*) FROM files) AS files, (SELECT COUNT(*) FROM chunks) AS chunks, (SELECT SUM(LENGTH(text)) FROM chunks) AS chunk_chars")[0]));

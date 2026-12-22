@@ -1,0 +1,10 @@
+import { CodexRpc } from "../packages/agent-core/src/codex-rpc.js";
+import { findCodexExecutable } from "../packages/agent-core/src/codex-executable.js";
+const env = { ...process.env, CODEX_HOME: "C:\\workspace\\.drco-test\\codex-home" } as NodeJS.ProcessEnv;
+const rpc = CodexRpc.start(findCodexExecutable()!, [], env);
+rpc.setHandlers({ request: async () => ({}), notification: () => {} });
+await rpc.request("initialize", { clientInfo: { name: "drco", title: "Dr.Co", version: "0.0.1" }, capabilities: { experimentalApi: true } });
+rpc.notify("initialized");
+const r = await rpc.request("model/list", {});
+for (const m of r.data) console.log(m.model, "| default:", m.isDefault, "| hidden:", m.hidden, "| efforts:", (m.supportedReasoningEfforts ?? []).map((e: any) => e.reasoningEffort ?? e).join(","), "| def:", m.defaultReasoningEffort, "|", (m.description ?? "").slice(0, 70));
+rpc.close();

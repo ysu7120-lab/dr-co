@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>Dr.Co</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="side">
+      <div class="brand">Dr.Co</div>
+      <button id="open-briefing" class="primary alt">오늘 브리핑 <span id="unseen" class="badge hidden"></span></button>
+      <button id="open-inbox" class="primary alt">승인함 <span id="pending" class="badge hidden"></span></button>
+      <button id="new-conv" class="primary">+ 새 대화</button>
+      <ul id="conv-list"></ul>
+      <div class="side-foot">
+        <div id="index-status" class="muted"></div>
+        <button id="open-setup" class="ghost">폴더 허락 설정</button>
+      </div>
+    </aside>
+    <main id="main">
+      <div id="login-banner" class="banner hidden"></div>
+      <section id="setup" class="hidden">
+        <h1>Dr.Co 가 볼 수 있는 폴더</h1>
+        <p class="muted">여기서 허락한 폴더 안에서는 경로를 알려 주지 않아도 Dr.Co 가 찾아서 읽습니다. 허락하지 않은 폴더는 보지 못하고, 파일을 바꾸지도 않습니다. 비밀번호·키 파일과 <code>.env</code> 같은 것은 허락한 폴더 안에 있어도 열지 않습니다.</p>
+        <ul id="grant-list"></ul>
+        <div class="row"><button id="add-folder" class="primary">+ 폴더 추가</button><span id="grant-msg" class="msg"></span></div>
+        <h2>제외할 이름</h2>
+        <p class="muted">이 이름의 폴더·파일은 허락한 폴더 안에 있어도 보지 않습니다. (<code>node_modules</code>, <code>.git</code>, 비밀 파일 등은 처음부터 제외됩니다.)</p>
+        <ul id="exclude-list"></ul>
+        <div class="row"><input id="exclude-input" type="text" placeholder="폴더 이름 (예: 개인)"><button id="add-exclude" class="ghost">제외 추가</button></div>
+        <h2>화면에서 바로 묻기</h2>
+        <p class="muted">단축키를 누르면 지금 보고 있는 것(앞에 있는 앱, 탐색기에서 보는 폴더, 열어 둔 문서)에 대해 바로 물을 수 있는 작은 창이 뜹니다. <b>누른 순간에만</b> 화면 정보를 읽고, 계속 지켜보지 않습니다. 브라우저의 페이지는 확장 프로그램의 Dr.Co 단추를 눌렀을 때만 그 페이지의 주소·제목·선택 영역이 전달됩니다.</p>
+        <div class="row"><span id="screen-hotkey" class="muted"></span></div>
+        <div class="row"><button id="screen-browser-btn" class="ghost">브라우저 확장 연결</button><span id="screen-browser-msg" class="muted"></span></div>
+        <div class="row"><button id="screen-explorer-btn" class="ghost">탐색기 우클릭 메뉴 켜기</button><span id="screen-explorer-msg" class="muted"></span></div>
+        <h2>외부 도구</h2>
+        <p class="muted">Jira·GitHub·GitLab·Google Chat·Figma 에서 내게 온 일을 가져와 브리핑에 함께 보여 줍니다. 읽기만 하고, 댓글·메시지를 보내려면 승인함에서 승인해야 합니다. 토큰은 이 PC의 Windows 자격 증명 관리자에만 저장되고, 직접 발급해서 여기에 붙여 넣습니다.</p>
+        <ul id="conn-list"></ul>
+        <div class="row"><select id="conn-kind"><option value="jira">Jira</option><option value="github">GitHub</option><option value="gitlab">GitLab</option><option value="gchat">Google Chat</option><option value="figma">Figma</option></select><input id="conn-name" type="text" placeholder="이름(선택)"></div>
+        <div class="row" id="conn-base-row"><input id="conn-base" type="text" size="44" placeholder="서버 주소 (예: https://회사.atlassian.net)"><select id="conn-flavor"><option value="cloud">Jira Cloud</option><option value="datacenter">Jira Data Center</option></select></div>
+        <div class="row" id="conn-email-row"><input id="conn-email" type="text" size="30" placeholder="Atlassian 계정 이메일(Cloud)"></div>
+        <div class="row hidden" id="conn-files-row"><input id="conn-files" type="text" size="50" placeholder="볼 Figma 파일 키(쉼표로 구분)"></div>
+        <div class="row" id="conn-token-row"><input id="conn-token" type="password" size="40" placeholder="개인 액세스 토큰(붙여 넣기)" autocomplete="off"><button id="conn-add" class="primary">연결</button></div>
+        <div class="row hidden" id="conn-oauth-row"><input id="conn-cid" type="text" size="30" placeholder="Google OAuth 클라이언트 ID"><input id="conn-csecret" type="password" size="24" placeholder="클라이언트 보안 비밀" autocomplete="off"><input id="conn-display" type="text" size="14" placeholder="Chat 표시 이름"><button id="conn-oauth" class="primary">Google 로그인으로 연결</button></div>
+        <div class="row"><span id="conn-msg" class="msg"></span></div>
+        <h2>직무 팩</h2>
+        <p class="muted">직무 팩은 <code>packs</code> 폴더(또는 앱 데이터의 <code>packs</code> 폴더)의 <code>*.pack.md</code> 파일입니다. 파일을 고치거나 새로 두면 코드 수정 없이 반영됩니다.</p>
+        <div id="persona-packs"></div>
+        <div class="row"><button id="persona-apply" class="primary">선택한 팩 적용</button><span id="persona-msg" class="msg"></span></div>
+        <ul id="persona-placements"></ul>
+        <h2>연결한 DB</h2>
+        <p class="muted">연결한 DB 는 읽기만 합니다(값을 바꾸는 쿼리는 모두 거부됩니다). 비밀번호·토큰 같은 이름의 열은 값이 가려집니다. 지금은 허락한 폴더 안의 SQLite 파일만 연결할 수 있고, 문서에 적힌 서버 DB 주소는 후보로만 보입니다.</p>
+        <ul id="db-list"></ul>
+        <ul id="db-candidates"></ul>
+        <div class="row"><button id="close-setup" class="primary hidden">채팅으로 돌아가기</button></div>
+      </section>
+      <section id="onboard" class="hidden">
+        <h1>Dr.Co 시작하기</h1>
+        <div id="ob-steps" class="obsteps"></div>
+        <div id="ob-1" class="obstep hidden">
+          <h2>1. Dr.Co 가 볼 수 있는 폴더를 고르세요</h2>
+          <p class="muted">고른 폴더 안에서는 경로를 알려 주지 않아도 Dr.Co 가 찾아서 읽습니다. 처음에는 실제로 일하는 폴더 한두 개가 좋습니다. 고른 폴더는 읽기만 하고, 비밀번호·키 파일은 열지 않습니다.</p>
+          <ul id="ob-grants"></ul>
+          <div class="row"><button id="ob-add-folder" class="primary">+ 폴더 추가</button><span id="ob-index" class="muted"></span><span id="ob-grant-msg" class="msg"></span></div>
+          <div class="row"><button id="ob-next-1" class="primary" disabled>다음</button></div>
+        </div>
+        <div id="ob-2" class="obstep hidden">
+          <h2>2. 두뇌(AI) 연결 확인</h2>
+          <div class="row"><label class="muted" for="ob-brain">사용할 구독</label><select id="ob-brain"></select><button id="ob-brain-login" class="ghost hidden">GPT 로그인</button></div>
+          <div id="ob-limited" class="muted hidden"></div>
+          <div id="ob-login-title" class="obtitle"></div>
+          <ol id="ob-login-steps"></ol>
+          <div id="ob-login-link" class="muted"></div>
+          <div class="row"><button id="ob-recheck" class="ghost">다시 확인</button><button id="ob-next-2" class="primary" disabled>다음</button></div>
+        </div>
+        <div id="ob-3" class="obstep hidden">
+          <h2>3. 어떤 일을 하시나요?</h2>
+          <p class="muted">폴더를 살펴본 결과로 어울리는 직무를 골라 두었습니다. 겸직이면 여러 개를 고를 수 있고, 나중에 바꿀 수 있습니다.</p>
+          <div id="ob-packs"></div>
+          <div class="row"><button id="ob-next-3" class="primary">이 직무로 적용</button></div>
+        </div>
+        <div id="ob-4" class="obstep hidden">
+          <h2>4. 에이전트를 배치했습니다</h2>
+          <p class="muted">직무 팩의 에이전트가 찾아낸 프로젝트·폴더·DB에 맡겨졌습니다.</p>
+          <ul id="ob-placements"></ul>
+          <div class="row"><button id="ob-next-4" class="primary">첫 브리핑 만들기</button></div>
+        </div>
+        <div id="ob-5" class="obstep hidden">
+          <h2>5. 첫 브리핑</h2>
+          <div id="ob-progress" class="obtitle">준비 중…</div>
+          <div id="ob-summary" class="muted"></div>
+          <div class="row"><button id="ob-finish" class="primary hidden">브리핑 보기</button></div>
+        </div>
+      </section>
+      <section id="inbox" class="hidden">
+        <h1>승인함</h1>
+        <p class="muted">Dr.Co 가 파일을 바꾸려면 여기서 승인해야 합니다. 승인하기 전에는 아무것도 바뀌지 않습니다. 바뀌기 전의 파일은 백업해 두어 아래 "최근 실행"에서 되돌릴 수 있습니다.</p>
+        <div id="inbox-cards"></div>
+        <h2>최근 실행</h2>
+        <ul id="journal-list"></ul>
+        <h2>상시 위임</h2>
+        <p class="muted">정해 둔 요일·시각에 지정한 폴더 안에서만 Dr.Co 가 할 일을 제안합니다. 제안은 모두 위 승인함에 쌓이고, 승인은 항상 직접 합니다. 쓰기를 허락한 폴더에만 위임할 수 있습니다.</p>
+        <ul id="delegation-list"></ul>
+        <div class="row"><input id="dg-name" type="text" placeholder="이름 (예: 주간 정리)"><select id="dg-root"></select><input id="dg-rel" type="text" placeholder="하위 폴더 (비우면 폴더 전체)"></div>
+        <div class="row"><input id="dg-instr" type="text" size="50" placeholder="할 일 (예: 이 폴더의 파일을 확장자별 하위 폴더로 옮겨 정리한다)"></div>
+        <div class="row"><select id="dg-day"><option value="1">월</option><option value="2">화</option><option value="3">수</option><option value="4">목</option><option value="5">금</option><option value="6">토</option><option value="0">일</option></select><input id="dg-time" type="text" size="6" value="09:00"><button id="dg-add" class="primary">위임 추가</button><span id="dg-msg" class="msg"></span></div>
+      </section>
+      <section id="briefing" class="hidden">
+        <div class="bhead"><h1>브리핑</h1><span id="b-meta" class="muted"></span></div>
+        <div class="row"><label class="muted" for="me-input">내 이름</label><input id="me-input" type="text" placeholder="브리핑에서 내 일만 보려면"><button id="me-save" class="ghost">저장</button><span id="budget" class="muted"></span></div>
+        <div class="row"><label class="muted" for="brain-select">두뇌</label><select id="brain-select"></select><button id="brain-login" class="ghost hidden">GPT 로그인</button><span id="limits" class="muted"></span></div>
+        <div id="brain-limited" class="muted hidden"></div>
+        <div id="b-sections"></div>
+        <h2>피드</h2>
+        <ul id="feed-list"></ul>
+      </section>
+      <section id="chat">
+        <div id="messages"><div id="empty" class="empty">폴더를 지정하지 않고 물어보세요.<br>예: “환불 API 출시일은 언제지?”</div></div>
+        <div id="progress" class="progress hidden"></div>
+        <form id="composer">
+          <textarea id="input" rows="2" placeholder="무엇이든 물어보세요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+          <button id="send" class="primary" type="submit">보내기</button>
+          <button id="cancel" class="ghost hidden" type="button">중단</button>
+        </form>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="renderer.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "@drco/upkeep",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@drco/agent-core": "*",
+    "@drco/map": "*",
+    "@drco/workspace": "*"
+  }
+}

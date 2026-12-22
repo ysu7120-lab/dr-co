@@ -1,0 +1,31 @@
+{
+  "name": "@drco/desktop",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@drco/agent-core": "*",
+    "@drco/assistant": "*",
+    "@drco/autonomy": "*",
+    "@drco/connectors": "*",
+    "@drco/dbconn": "*",
+    "@drco/persona": "*",
+    "@drco/screen": "*",
+    "@drco/writeops": "*",
+    "@drco/workmodel": "*",
+    "@drco/map": "*",
+    "@drco/upkeep": "*",
+    "@drco/workspace": "*"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "esbuild": "*"
+  }
+}

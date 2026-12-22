@@ -1,0 +1,12 @@
+import { CodexRpc } from "../packages/agent-core/src/codex-rpc.js";
+import { findCodexExecutable } from "../packages/agent-core/src/codex-executable.js";
+const env = { ...process.env, CODEX_HOME: "C:\\workspace\\.drco-test\\codex-home" } as NodeJS.ProcessEnv;
+const rpc = CodexRpc.start(findCodexExecutable()!, [], env);
+rpc.setHandlers({ request: async () => ({}), notification: () => {} });
+await rpc.request("initialize", { clientInfo: { name: "drco", title: "Dr.Co", version: "0.0.1" }, capabilities: { experimentalApi: true } });
+rpc.notify("initialized");
+const r = await rpc.request("account/rateLimits/read", {});
+console.log(JSON.stringify(r, null, 1).slice(0, 2500));
+const a = await rpc.request("account/read", {});
+console.log(JSON.stringify(a).replace(/"email":"[^"]*"/, '"email":"…"'));
+rpc.close();

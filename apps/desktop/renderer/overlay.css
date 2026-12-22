@@ -1,0 +1,11 @@
+html, body { margin: 0; height: 100%; font: 14px/1.55 "Malgun Gothic", "Segoe UI", sans-serif; color: #1d2330; background: #fff; overflow: hidden; }
+#box { padding: 12px 14px; height: calc(100% - 24px); display: flex; flex-direction: column; gap: 8px; border: 1px solid #cdd3de; }
+#chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 4px; }
+.chip { background: #eef6f5; border: 1px solid #b9dad6; color: #0b5a54; border-radius: 12px; padding: 2px 9px; font-size: 12.5px; }
+.chip.none { background: #f1f2f5; border-color: #dde0e6; color: #6b7385; }
+#q { width: 100%; box-sizing: border-box; font: inherit; padding: 9px 12px; border: 1px solid #0f766e; border-radius: 8px; outline: none; }
+#progress { color: #0f766e; font-size: 13px; }
+#answer { flex: 1; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+#foot { text-align: right; }
+button { font: inherit; padding: 4px 12px; border: 1px solid #cdd3de; background: #fff; border-radius: 6px; cursor: pointer; }
+.hidden { display: none; }
