@@ -7,10 +7,9 @@ import { prepareBriefing, listFeed } from "@drco/autonomy";
 import { refreshWorkModel } from "@drco/workmodel";
 import { Services } from "../src/services.js";
 import { FakeExtractor, FakeTriager } from "../../../packages/autonomy/test/helpers.js";
+import { LAUNCH } from "./launch.js";
 
-const APP = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const ELECTRON = join(REPO, "node_modules", "electron", "dist", "electron.exe");
 
 const parent = join(REPO, "tests", ".desktop-tmp");
 mkdirSync(parent, { recursive: true });
@@ -47,7 +46,7 @@ describe("앱을 켜면 저장된 브리핑이 3초 안에 보인다 (기준 1)"
   it("실제 Electron 창: 브리핑이 3초 안에 보이고, 표시·시작 직후에 AI 호출 0회, 새 글 0개", async () => {
     const out = join(dir, "briefing.json");
     await new Promise<void>((resolve, reject) => {
-      const p = spawn(ELECTRON, [APP], {
+      const p = spawn(LAUNCH[0], LAUNCH[1], {
         env: { ...process.env, DRCO_USER_DATA: userData, DRCO_SELFTEST: "briefing", DRCO_SELFTEST_OUT: out, DRCO_SELFTEST_SHOTS: shots, ELECTRON_ENABLE_LOGGING: "1" },
         stdio: "ignore",
       });

@@ -10,9 +10,9 @@ const { packs, errors } = loadPacks([PACKS_DIR]);
 const byId = (id: string): Pack => packs.find((p) => p.id === id) as Pack;
 
 describe("팩 형식", () => {
-  it("기본 팩 3개를 오류 없이 읽는다(범용, IT·개발, 재무·정산)", () => {
+  it("기본 팩 7개를 오류 없이 읽는다(범용, 디자인, QA, 재무, 마케팅, IT, 인사)", () => {
     expect(errors).toEqual([]);
-    expect(packs.map((p) => p.id).sort()).toEqual(["finance", "general", "it"]);
+    expect(packs.map((p) => p.id).sort()).toEqual(["design", "finance", "general", "hr", "it", "marketing", "qa"]);
     for (const p of packs) expect(p.persona.length).toBeGreaterThan(50);
     expect(byId("it").agents.map((a) => a.applies_to)).toEqual(expect.arrayContaining(["code", "documents", "database", "folder"]));
   });
@@ -31,7 +31,7 @@ describe("팩 형식", () => {
     writeFileSync(join(d, "망가짐.pack.md"), "---\nid: Bad Id\nname: x\n---\n");
     const r = loadPacks([PACKS_DIR, d]);
     expect(r.packs.find((p) => p.id === "it")?.name).toBe("내 IT");
-    expect(r.packs.length).toBe(3);
+    expect(r.packs.length).toBe(7);
     expect(r.errors.length).toBe(1);
     expect(r.errors[0]?.file).toContain("망가짐");
   });
@@ -45,6 +45,8 @@ describe("기준 3: 탐색 결과로 업무영역을 추천한다 (시험용 워
     expect(r[0]?.recommended).toBe(true);
     expect(r[1]?.recommended).toBe(true);
     expect(r.find((x) => x.packId === "general")?.recommended).toBe(false);
+    // 새로 더한 직무 팩(디자인·QA·마케팅·인사)이 이 워크스페이스에서 끼어들지 않는다
+    expect(r.filter((x) => x.recommended).map((x) => x.packId)).toEqual(["it", "finance"]);
     expect(r[0]?.reasons.length).toBeGreaterThan(1);
     expect(r[0]?.reasons.join(" ")).toContain("코드 프로젝트");
     expect(r[1]?.reasons.join(" ")).toMatch(/xlsx|세금계산서|재무/);

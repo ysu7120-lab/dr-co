@@ -4,10 +4,10 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { LAUNCH } from "./launch.js";
 
 const APP = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const ELECTRON = join(REPO, "node_modules", "electron", "dist", "electron.exe");
 const HOST = join(REPO, "packages", "screen", "host", "host.cjs");
 const EXT_ORIGIN = "chrome-extension://mhdpgnfnbbdgjkagfhpknjkefhienppc/";
 const tmpParent = join(REPO, "tests", ".desktop-tmp");
@@ -60,7 +60,7 @@ afterAll(() => { try { explorer("close"); } catch { /* 없다 */ } child?.kill()
 describe("데스크톱 앱: 화면 컨텍스트 (실제 전역 단축키·실제 탐색기·실제 네이티브 호스트·실제 Claude)", () => {
   it("단축키 지연 · 탐색기 폴더 · 확장이 보낸 페이지 · 부르지 않으면 전달 없음 · 인증 없는 요청 거부", async () => {
     const out = join(dir, "overlay.json");
-    child = spawn(ELECTRON, [APP], {
+    child = spawn(LAUNCH[0], LAUNCH[1], {
       env: { ...process.env, DRCO_USER_DATA: userData, DRCO_SELFTEST: "overlay", DRCO_SELFTEST_OUT: out, DRCO_SELFTEST_DIR: dir, DRCO_SELFTEST_GRANT: workspace, DRCO_MODEL: "sonnet", DRCO_EFFORT: "medium", ELECTRON_ENABLE_LOGGING: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });

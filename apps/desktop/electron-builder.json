@@ -1,0 +1,14 @@
+{
+  "appId": "kr.drco.desktop",
+  "productName": "Dr.Co",
+  "directories": { "app": "stage", "output": "release", "buildResources": "assets" },
+  "asar": false,
+  "electronVersion": "45.8.2",
+  "extraFiles": [{ "from": "stage/vcruntime", "to": "." }],
+  "files": ["**/*", "!vcruntime/**", "!node_modules/**", "node_modules/@anthropic-ai/claude-agent-sdk/**", "node_modules/zod/**", "node_modules/transcribe-cpp/**", "node_modules/@transcribe-cpp/**", "node_modules/koffi/**", "node_modules/@koromix/**"],
+  "icon": "assets/icon.png",
+  "artifactName": "Dr.Co-Setup-${version}.${ext}",
+  "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "assets/icon.png", "signAndEditExecutable": false, "verifyUpdateCodeSignature": false },
+  "nsis": { "oneClick": true, "perMachine": false, "allowElevation": false, "deleteAppDataOnUninstall": false, "runAfterFinish": true, "shortcutName": "Dr.Co" },
+  "publish": null
+}

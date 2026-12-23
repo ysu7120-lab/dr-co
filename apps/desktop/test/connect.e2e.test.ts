@@ -5,10 +5,9 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { MockServer } from "../../../packages/connectors/test/mock.js";
 import { chatServer, figmaServer, githubServer, gitlabServer, jiraServer } from "../../../packages/connectors/test/fixtures.js";
+import { LAUNCH } from "./launch.js";
 
-const APP = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const ELECTRON = join(REPO, "node_modules", "electron", "dist", "electron.exe");
 const tmpParent = join(REPO, "tests", ".desktop-tmp");
 mkdirSync(tmpParent, { recursive: true });
 const dir = realpathSync.native(mkdtempSync(join(tmpParent, "cn-")));
@@ -42,7 +41,7 @@ describe("데스크톱 앱: 외부 도구 연결 (실제 Electron 창, 가짜 �
     const out = join(dir, "connect.json");
     const userData = join(dir, "userData");
     const r = await new Promise<Record<string, any>>((resolve, reject) => {
-      const p = spawn(ELECTRON, [APP], {
+      const p = spawn(LAUNCH[0], LAUNCH[1], {
         env: { ...process.env, DRCO_USER_DATA: userData, DRCO_SELFTEST: "connect", DRCO_SELFTEST_OUT: out, DRCO_SELFTEST_SHOTS: join(dir, "shots"), DRCO_SELFTEST_GRANT: workspace, DRCO_VAULT_PREFIX: prefix, ELECTRON_ENABLE_LOGGING: "1",
           DRCO_SELFTEST_SERVERS: JSON.stringify({ jira: jira.origin, github: gh.origin, gitlab: gl.origin, gchat: ch.origin, figma: fg.origin }) },
         stdio: ["ignore", "pipe", "pipe"],

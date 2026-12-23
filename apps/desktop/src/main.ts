@@ -1,22 +1,37 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, session, shell, Tray, type IpcMainInvokeEvent } from "electron";
-import { join } from "node:path";
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, powerSaveBlocker, session, shell, Tray, type IpcMainInvokeEvent } from "electron";
+import { dirname, join } from "node:path";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { Updater, ioFor } from "./updater.js";
 import { latestBriefing, listFeed, markSeen, unseenCount } from "@drco/autonomy";
 import { GrantError } from "@drco/workspace";
 import type { Foreground } from "@drco/screen";
 import { SELF_EXES, askArgFromArgv, explorerMenuCommand, nativeHostRegistered, registerExplorerMenu, registerNativeHost, unregisterExplorerMenu, type PageContext, type ScreenContext } from "@drco/screen";
 import { Services } from "./services.js";
-import { limitationsOf, noticesOf } from "@drco/agent-core";
+import { cleanSegments, type Meeting, type TrackName } from "@drco/meeting";
 import type { OverlayView, ScreenStatus } from "./ipc.js";
+import type { MeetingLine, MeetingListItem, MeetingView } from "./ipc.js";
 import type { AppState, AskEvent, BrainView, BriefingView, ConnectorView, ConnectInput, DbCandidateView, DelegationView, ExtCardView, FeedView, FirstBriefingView, GuidanceView, JournalView, PackRecView, PersonaStatus, PlacementView, WriteCardView } from "./ipc.js";
 
 /**
  * 개발·시험용 환경 변수(DRCO_SELFTEST*, DRCO_USER_DATA, DRCO_PACKS_DIR, DRCO_VAULT*, DRCO_MODEL/EFFORT)는 설치된 앱에서는 무시한다.
  * 자체 시험 모드는 폴더를 묻지 않고 허락하고 승인 단추를 스스로 누르므로, 설치본에서 환경 변수만으로 켜지면 안 된다.
  */
-const DEV = !app.isPackaged;
+/** 시험용 설치본(package.mjs --selftest)만 package.json 에 표시가 있어 시험 환경 변수를 받는다. 배포용 설치본에는 표시가 없다. */
+const SELFTEST_BUILD = (() => { try { return app.isPackaged && (JSON.parse(readFileSync(join(app.getAppPath(), "package.json"), "utf8")) as { drcoSelftest?: boolean }).drcoSelftest === true; } catch { return false; } })();
+const DEV = !app.isPackaged || SELFTEST_BUILD;
 const env = (k: string): string | undefined => (DEV ? process.env[k] : undefined);
 if (env("DRCO_USER_DATA")) app.setPath("userData", env("DRCO_USER_DATA") as string);
 const SELFTEST = env("DRCO_SELFTEST") ?? "";
+
+if (SELFTEST === "meeting" || SELFTEST === "longmeeting") {
+  // 자체 시험은 실제 마이크를 켜지 않는다: 준비한 음성 파일을 마이크로 쓴다
+  app.commandLine.appendSwitch("use-fake-device-for-media-stream");
+  app.commandLine.appendSwitch("use-file-for-fake-audio-capture", `${env("DRCO_SELFTEST_VOICE")}%noloop`);
+}
+
+// 다른 창을 보는 동안에도 회의 녹음이 느려지지 않게 한다
+for (const s of ["disable-renderer-backgrounding", "disable-background-timer-throttling", "disable-backgrounding-occluded-windows"]) app.commandLine.appendSwitch(s);
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -39,23 +54,53 @@ const guard = <A extends unknown[], R>(fn: (...a: A) => Promise<R> | R) => (e: I
   return fn(...a);
 };
 
-const BRAIN_NAME = { claude: "Claude", gpt: "GPT", gemini: "Gemini" } as const;
+/** 업데이트: 위치(주소 또는 폴더)는 설정에 저장한다. 받아 둔 설치 파일은 종료할 때 조용히 설치한다. */
+let pendingInstaller: string | null = null;
+function updaterOrNull(): Updater | null {
+  const src = services.store.getSetting("updateFeed");
+  if (!src) return null;
+  return new Updater({ dir: join(app.getPath("userData"), "updates"), current: app.getVersion(), io: ioFor(src) });
+}
+function pendingVersion(file: string): string {
+  return /Setup-(\d+\.\d+\.\d+)\.exe$/.exec(file)?.[1] ?? "0.0.0";
+}
+function runInstaller(file: string): void {
+  // 조용한 설치(/S) 뒤 새 버전을 다시 실행한다. 설치 프로그램은 이 앱과 따로 돈다.
+  spawn(file, SELFTEST ? ["/S"] : ["/S", "--force-run"], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+}
+async function checkUpdate(): Promise<{ ok: boolean; message: string; version: string | null; rollbackTo: string | null }> {
+  const u = updaterOrNull();
+  if (!u) return { ok: false, message: "업데이트 위치가 설정되지 않았습니다.", version: null, rollbackTo: null };
+  try {
+    const st = await u.check();
+    if (!st.available) return { ok: true, message: `최신 버전입니다(${st.current}).`, version: null, rollbackTo: st.rollbackTo };
+    const f = await u.download(st.available);
+    pendingInstaller = f;
+    return { ok: true, message: `새 버전 ${st.available.version} 을 받았습니다. 앱을 끌 때 설치합니다.${st.available.notes ? " " + st.available.notes : ""}`, version: st.available.version, rollbackTo: st.rollbackTo };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e), version: null, rollbackTo: null };
+  }
+}
+
+async function doRollback(): Promise<{ ok: boolean; message: string }> {
+  const u = updaterOrNull();
+  if (!u) return { ok: false, message: "업데이트 위치가 설정되지 않았습니다." };
+  try {
+    if (!app.isPackaged) return { ok: false, message: "설치된 앱에서만 되돌립니다." };
+    const r = await u.rollback();
+    pendingInstaller = r.file;
+    return { ok: true, message: `${r.version} 으로 되돌립니다. 앱을 종료하고 설치합니다.` };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 function loginText(state: string): string {
-  const id = services.brainId();
-  const n = BRAIN_NAME[id];
-  if (id === "gemini") return state === "login_required" ? "Gemini 로그인이 필요합니다. 터미널에서 agy login 을 실행하세요." : state === "not_installed" ? "Antigravity CLI(agy)가 설치되어 있지 않습니다." : "Gemini 상태를 확인하지 못했습니다.";
-  if (id === "gpt") return state === "login_required" ? "GPT 로그인이 필요합니다. 설정의 \"GPT 로그인\"을 누르세요." : state === "not_installed" ? "Codex 가 설치되어 있지 않습니다." : "GPT 상태를 확인하지 못했습니다.";
-  return state === "login_required" ? `${n} 로그인이 필요합니다. 터미널에서 claude 를 실행해 로그인하세요.` : state === "not_installed" ? `${n} 가 설치되어 있지 않습니다.` : `${n} 상태를 확인하지 못했습니다.`;
+  return state === "login_required" ? "Claude 로그인이 필요합니다. 터미널에서 claude 를 실행해 로그인하세요." : state === "not_installed" ? "Claude Code 가 설치되어 있지 않습니다." : "Claude 상태를 확인하지 못했습니다.";
 }
 function brainView(): BrainView {
-  const id = services.brainId();
   const l = services.limitsNow();
-  return {
-    id, available: services.brains(),
-    limits: l ? { windows: l.windows.map((w) => ({ label: w.label, used: w.usedFraction, resetsAt: w.resetsAt })), reached: l.reached, plan: l.plan } : null,
-    limited: limitationsOf(id).map((l) => ({ feature: l.label, reason: l.reason })),
-    notices: noticesOf(id),
-  };
+  return { limits: l ? { windows: l.windows.map((w) => ({ label: w.label, used: w.usedFraction, resetsAt: w.resetsAt })), reached: l.reached, plan: l.plan } : null };
 }
 
 async function appState(): Promise<AppState> {
@@ -112,6 +157,79 @@ function feedView(): FeedView[] {
   });
 }
 
+// ── 회의 녹음 ──
+/** 사용자가 "녹음 시작"을 누른 직후에만 마이크·컴퓨터 소리를 연다 */
+let captureUntil = 0;
+const lineOf = (s: Meeting["segments"][number]): MeetingLine => ({ t0: s.t0, me: s.track === "mic", text: s.text });
+function meetingView(m: Meeting): MeetingView {
+  const done = m.state === "done";
+  return {
+    id: m.id, convId: m.convId, state: m.state, title: m.title, startedAt: m.startedAt, durationMs: m.durationMs, progress: services.meetings.progress(m),
+    two: !!m.tracks.sys && m.segments.some((s) => s.track === "sys"),
+    lines: done ? [] : cleanSegments(m.segments).map(lineOf),
+    partial: m.state === "recording" ? services.meetings.interim(m).map((s) => ({ t0: s.t0, me: s.track === "mic", text: s.text })) : [],
+    count: m.segments.length, minutes: m.minutes, error: m.error, erased: m.erased, notes: m.notes ?? "", fileNote: m.fileNote ?? null, hasFile: !!m.file,
+  };
+}
+function registerMeeting(): void {
+  const mt = services.meetings;
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => {
+    const types = (details as { mediaTypes?: string[] }).mediaTypes ?? [];
+    cb(wc === win?.webContents && Date.now() < captureUntil && (perm === "display-capture" || (perm === "media" && !types.includes("video"))));
+  });
+  session.defaultSession.setDisplayMediaRequestHandler((req, cb) => {
+    // 화면은 쓰지 않는다. Windows 가 소리만 따로 주지 않아 함께 요청하고, 화면 쪽은 받자마자 끈다.
+    if (Date.now() >= captureUntil || req.frame !== win?.webContents.mainFrame) { cb({}); return; }
+    void desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } }).then((s) => (s[0] ? cb({ video: s[0], audio: SELFTEST && !env("DRCO_SELFTEST_SECONDS") ? "loopbackWithMute" : "loopback" }) : cb({})), () => cb({}));
+  });
+  let awake: number | null = null;
+  services.onMeeting = (m) => {
+    // 녹음하는 동안 PC 가 절전으로 들어가지 않게 한다(화면이 꺼지는 것은 막지 않는다)
+    const on = mt.active() !== null;
+    if (on && awake === null) awake = powerSaveBlocker.start("prevent-app-suspension");
+    else if (!on && awake !== null) { powerSaveBlocker.stop(awake); awake = null; }
+    win?.webContents.send("meeting:changed", meetingView(m));
+  };
+  services.onMeetingDone = (m) => {
+    if (SELFTEST || win?.isFocused() || !Notification.isSupported()) return;
+    const note = new Notification({ title: "회의록을 다 썼습니다", body: m.title });
+    note.on("click", () => { showWindow(); win?.webContents.send("open:meeting", m.id); liveNotes.delete(note); });
+    note.on("close", () => liveNotes.delete(note));
+    liveNotes.add(note);
+    note.show();
+  };
+  ipcMain.handle("meeting:prepare", guard(() => services.prepareMeeting()));
+  ipcMain.handle("meeting:arm", guard(() => { captureUntil = Date.now() + 20_000; services.prepareMeeting(); }));
+  ipcMain.handle("meeting:start", guard((c: string) => { captureUntil = 0; return meetingView(services.startMeeting(String(c))); }));
+  ipcMain.handle("meeting:pcm", guard((id: string, t: string, b: ArrayBuffer) => {
+    if ((t !== "mic" && t !== "sys") || !(b instanceof ArrayBuffer) || b.byteLength > 1_000_000) throw new Error("잘못된 소리 조각");
+    mt.append(String(id), t as TrackName, Buffer.from(b));
+  }));
+  ipcMain.handle("meeting:stop", guard((id: string) => mt.stop(String(id))));
+  ipcMain.handle("meeting:retry", guard((id: string) => mt.retry(String(id))));
+  ipcMain.handle("meeting:erase", guard((id: string) => mt.erase(String(id))));
+  ipcMain.handle("meeting:get", guard((id: string) => { const m = mt.get(String(id)); return m ? meetingView(m) : null; }));
+  ipcMain.handle("meeting:lines", guard((id: string) => (mt.get(String(id))?.segments ?? []).map(lineOf)));
+  ipcMain.handle("meeting:active", guard(() => mt.active()?.id ?? null));
+  ipcMain.handle("meeting:list", guard((): MeetingListItem[] => mt.list().map((m) => ({ id: m.id, title: m.title, state: m.state, startedAt: m.startedAt, durationMs: m.durationMs, progress: mt.progress(m) }))));
+  ipcMain.handle("meeting:notes", guard((id: string, t: string) => mt.setNotes(String(id), String(t))));
+  ipcMain.handle("meeting:title", guard((id: string, t: string) => mt.setTitle(String(id), String(t))));
+  ipcMain.handle("meeting:todo", guard((id: string, i: number, d: boolean) => mt.setTodo(String(id), Number(i), d === true)));
+  ipcMain.handle("meeting:regenerate", guard((id: string) => mt.regenerate(String(id))));
+  ipcMain.handle("meeting:copy", guard((id: string) => {
+    const text = mt.markdown(String(id));
+    if (SELFTEST) opened.push(text); else clipboard.writeText(text); // 시험은 사용자의 클립보드를 건드리지 않는다
+  }));
+  ipcMain.handle("meeting:conversation", guard((id: string) => services.meetingConversation(String(id))));
+  ipcMain.handle("meeting:open", guard(async (id: string) => {
+    const f = mt.get(String(id))?.file;
+    if (!f || !existsSync(f)) return { ok: false, message: "회의록 파일을 찾을 수 없습니다. 옮기거나 지웠을 수 있습니다." };
+    if (SELFTEST) { opened.push(f); return { ok: true }; }
+    const e = await shell.openPath(f);
+    return e ? { ok: false, message: e } : { ok: true };
+  }));
+}
+
 function notifyState(): void {
   win?.webContents.send("state:changed");
 }
@@ -128,23 +246,16 @@ function registerIpc(): void {
   ipcMain.handle("db:disconnect", guard((id: string) => { services.disconnectDb(String(id)); notifyState(); }));
   const packName = (id: string) => services.packs().packs.find((p) => p.id === id)?.name ?? id;
   const placementViews = (): PlacementView[] => services.placements().map((x) => ({ packName: packName(x.packId), agentName: x.agentName, role: x.role, unitName: x.unitName, unitType: x.unitType, reason: x.reason }));
-  ipcMain.handle("brain:set", guard(async (id: string) => {
-    if (id !== "claude" && id !== "gpt" && id !== "gemini") throw new Error("알 수 없는 두뇌");
-    services.setBrain(id);
-    notifyState();
+  ipcMain.handle("update:info", guard(async () => {
+    const u = updaterOrNull();
+    let rollbackTo: string | null = null;
+    if (u) { try { rollbackTo = (await u.check()).rollbackTo; } catch { /* 위치에 닿지 못함 */ } }
+    return { version: app.getVersion(), feed: services.store.getSetting("updateFeed") ?? "", pending: pendingInstaller !== null, rollbackTo, packaged: app.isPackaged };
   }));
-  ipcMain.handle("brain:login", guard(async (): Promise<{ ok: boolean; message?: string }> => {
-    try {
-      const { url } = await services.startBrainLogin();
-      // 로그인 주소는 OpenAI 의 https 주소만 연다. 그 밖의 주소는 열지 않는다.
-      const u = new URL(url);
-      if (u.protocol !== "https:" || !/(^|\.)(openai\.com|chatgpt\.com)$/.test(u.hostname)) return { ok: false, message: "예상하지 못한 로그인 주소라 열지 않았습니다." };
-      if (!SELFTEST) await shell.openExternal(url);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, message: e instanceof Error ? e.message : String(e) };
-    }
-  }));
+  ipcMain.handle("update:setFeed", guard((v: string) => { services.store.setSetting("updateFeed", String(v).trim().slice(0, 500)); }));
+  ipcMain.handle("update:check", guard(() => checkUpdate()));
+  ipcMain.handle("update:rollback", guard(() => doRollback()));
+  ipcMain.handle("update:quitAndInstall", guard(() => { if (pendingInstaller && app.isPackaged) { quitting = true; app.quit(); } }));
   ipcMain.handle("onboard:login", guard(async (): Promise<GuidanceView> => {
     const l = await services.login(true); // 온보딩의 "다시 확인"은 기억해 둔 값이 아니라 지금 상태를 본다
     const g = await services.loginGuide();
@@ -266,7 +377,13 @@ function registerIpc(): void {
   }));
   ipcMain.handle("conv:create", guard(() => services.store.createConversation()));
   ipcMain.handle("conv:messages", guard((id: string) => services.store.messages(String(id))));
-  ipcMain.handle("conv:delete", guard((id: string) => { running.get(String(id))?.abort(); services.store.deleteConversation(String(id)); notifyState(); }));
+  ipcMain.handle("conv:delete", guard((id: string) => {
+    if (services.meetings.active()?.convId === String(id)) return false; // 녹음 중인 카드가 사라지면 끝낼 수 없다
+    running.get(String(id))?.abort();
+    services.store.deleteConversation(String(id));
+    notifyState();
+    return true;
+  }));
   ipcMain.handle("chat:ask", guard(async (id: string, text: string) => {
     const convId = String(id);
     if (running.has(convId)) return;
@@ -299,6 +416,13 @@ function registerIpc(): void {
     notifyState();
     return { ok: true };
   }));
+  ipcMain.handle("discover:run", guard(async (includeDeclined: boolean) => (await services.discoverFolders(includeDeclined === true)).map((f) => ({ path: f.path, name: f.name, reason: f.reason }))));
+  ipcMain.handle("discover:accept", guard((paths: string[]) => {
+    const added = services.acceptDiscovered(Array.isArray(paths) ? paths.map(String) : []);
+    if (added) void services.rescan();
+    notifyState();
+    return { added };
+  }));
   ipcMain.handle("grants:remove", guard((id: string) => { services.grants.remove(String(id)); void services.rescan(); notifyState(); }));
   ipcMain.handle("excludes:add", guard((p: string, k: "dir" | "file") => { services.grants.addExclude(String(p).trim(), k === "file" ? "file" : "dir"); void services.rescan(); notifyState(); }));
   ipcMain.handle("excludes:remove", guard((p: string, k: "dir" | "file") => { services.grants.removeExclude(String(p), k === "file" ? "file" : "dir"); void services.rescan(); notifyState(); }));
@@ -326,8 +450,8 @@ export const notified: { title: string; body: string; postId: number }[] = [];
 
 function createWindow(): void {
   win = new BrowserWindow({
-    width: 1000, height: 720, minWidth: 720, minHeight: 480, title: "Dr.Co", backgroundColor: "#f6f7f9", show: false,
-    webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    width: 1000, height: 720, minWidth: 720, minHeight: 480, title: "Dr.Co", backgroundColor: "#ffffff", show: false,
+    webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
   });
   win.setMenuBarVisibility(false);
   // 자체 시험은 화면이 실제로 그려져야 스크린샷이 찍히므로 포커스를 뺏지 않고 띄운다
@@ -476,7 +600,9 @@ function registerHotkey(): void {
 function appCommand(): string {
   return app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${app.getAppPath()}"`;
 }
-const screenPkg = join(__dirname, "..", "..", "..", "packages", "screen");
+/** 개발 중에는 저장소 루트, 설치본에서는 앱 폴더(stage)에 packs/·packages/screen 이 함께 들어 있다 */
+const APP_ROOT = app.isPackaged ? join(__dirname, "..") : join(__dirname, "..", "..", "..");
+const screenPkg = join(APP_ROOT, "packages", "screen");
 
 function registerScreenIpc(): void {
   ipcMain.handle("screen:status", guard((): ScreenStatus => {
@@ -528,15 +654,17 @@ if (!app.requestSingleInstanceLock() && !SELFTEST) {
     else showWindow();
   });
   void app.whenReady().then(async () => {
-    session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     services = new Services({
       userData: app.getPath("userData"),
-      packsDirs: [env("DRCO_PACKS_DIR") || join(__dirname, "..", "..", "..", "packs")],
+      packsDirs: [env("DRCO_PACKS_DIR") || join(APP_ROOT, "packs")],
       model: env("DRCO_MODEL") || undefined,
       effort: env("DRCO_EFFORT") === "low" || env("DRCO_EFFORT") === "medium" ? (env("DRCO_EFFORT") as "low" | "medium") : undefined,
       memoryVault: env("DRCO_VAULT") === "memory",
       vaultPrefix: env("DRCO_VAULT_PREFIX"),
       autoIndex: !SELFTEST || SELFTEST === "briefing",
+      meeting: { outDir: SELFTEST ? join(app.getPath("userData"), "회의록") : join(app.getPath("documents"), "Dr.Co 회의록"), whisperDir: env("DRCO_WHISPER_DIR") || (app.isPackaged ? join(APP_ROOT, "whisper") : join(APP_ROOT, "tests", ".whisper")), worker: join(__dirname, "whisper-worker.mjs") },
+      // 자체 시험은 이 PC를 훑지 않는다: 시험이 준 폴더의 부모만 본다
+      discoverPlaces: SELFTEST ? () => (env("DRCO_SELFTEST_GRANT") ? [{ path: dirname(env("DRCO_SELFTEST_GRANT") as string), mode: "children" as const }] : []) : undefined,
     });
     // 자체 시험(온보딩 시험 제외)은 온보딩을 이미 마친 상태로 시작한다
     if (SELFTEST && SELFTEST !== "onboard") services.store.setSetting("onboarded", "1");
@@ -556,6 +684,8 @@ if (!app.requestSingleInstanceLock() && !SELFTEST) {
       },
     });
     registerIpc();
+    registerMeeting();
+    if (!SELFTEST) setTimeout(() => { if (!quitting) services.warmUpOnce(app.getVersion()); }, 5000);
     registerOverlayIpc();
     registerScreenIpc();
     services.onPage = (p) => { void invokeOverlay({ page: p }); };
@@ -567,7 +697,14 @@ if (!app.requestSingleInstanceLock() && !SELFTEST) {
     void services.foreground.start().catch(() => undefined);
     const askArg = askArgFromArgv(process.argv);
     if (askArg && !SELFTEST) void invokeOverlay({ folderArg: askArg });
-    if (SELFTEST) {
+    if (SELFTEST === "update" || SELFTEST === "rollback") {
+      // 설치된 앱의 업데이트·되돌리기 시험: 위치를 정하고 새 버전을 받거나 이전 버전을 고른 뒤 끝낸다. 설치는 종료할 때 일어난다.
+      services.store.setSetting("updateFeed", env("DRCO_SELFTEST_FEED") ?? "");
+      const r = SELFTEST === "update" ? await checkUpdate() : await doRollback();
+      writeFileSync(env("DRCO_SELFTEST_OUT") as string, JSON.stringify({ ...r, current: app.getVersion() }));
+      quitting = true;
+      app.quit();
+    } else if (SELFTEST) {
       if (SELFTEST === "briefing") void services.start();
       const { runSelftest } = await import("./selftest.js");
       await runSelftest(SELFTEST, { win: win as BrowserWindow, overlay: () => overlay, overlayStats, invokeOverlay, hideOverlay, hotkey: () => ({ key: HOTKEY, ok: hotkeyOk }), services, opened, notified, quit: () => { quitting = true; app.quit(); } });
@@ -575,9 +712,18 @@ if (!app.requestSingleInstanceLock() && !SELFTEST) {
       void services.start();
     }
   });
+  if (app.isPackaged) {
+    // 켠 뒤 2분, 그 뒤 6시간마다 새 버전을 확인한다(위치가 설정된 경우만)
+    setTimeout(() => { void checkUpdate(); }, 120_000).unref();
+    setInterval(() => { void checkUpdate(); }, 6 * 3600_000).unref();
+  }
   app.on("before-quit", () => { quitting = true; });
   app.on("window-all-closed", () => { /* 트레이에 남는다 */ });
   app.on("will-quit", () => {
+    if (pendingInstaller && app.isPackaged) {
+      try { services.store.setSetting("lastUpdateFrom", app.getVersion()); updaterOrNull()?.markApplied(pendingVersion(pendingInstaller), pendingInstaller); } catch { /* 보관하지 못해도 설치는 한다 */ }
+      runInstaller(pendingInstaller);
+    }
     globalShortcut.unregisterAll();
     for (const ac of running.values()) ac.abort(); // 진행 중인 답을 멈춘 뒤 닫는다
     overlayAbort?.abort();

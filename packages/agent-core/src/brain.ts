@@ -1,12 +1,12 @@
 /**
  * 두뇌 어댑터 인터페이스.
  *
- * Dr.Co 의 나머지 코드는 이 파일의 타입만 안다. Claude / GPT / Gemini 구현체는
+ * Dr.Co 의 나머지 코드는 이 파일의 타입만 안다. 구현체(지금은 Claude Code 하나)는
  * 이 인터페이스 뒤에 숨는다. 구현체 하나 때문에 이 파일을 고치게 되면 설계가 틀린 것이다(4단계에서 확인).
  */
 import type { ZodRawShape } from "zod";
 
-export type BrainId = "claude" | "gpt" | "gemini";
+export type BrainId = "claude";
 
 /** 두뇌에게 줄 수 있는 도구. 허락·승인·감사는 이 계층(Dr.Co)에서 강제한다. */
 export interface BrainTool {
@@ -115,17 +115,6 @@ export interface LimitsSnapshot {
   at: number;
 }
 
-/** 두뇌 로그인을 사용자 대신 시작한 결과. 사용자가 브라우저에서 직접 승인한다. 자격 증명은 Dr.Co 가 다루지 않는다. */
-export interface LoginHandle {
-  /** 사용자가 열어서 로그인할 주소 */
-  url: string;
-  /** 주소에서 입력해야 하는 코드(기기 코드 방식일 때만) */
-  code?: string;
-  /** 로그인이 끝나거나 실패하거나 취소되면 이행된다 */
-  done: Promise<{ success: boolean; error?: string }>;
-  cancel(): void;
-}
-
 export interface BrainAdapter {
   readonly id: BrainId;
   /**
@@ -137,8 +126,6 @@ export interface BrainAdapter {
   checkLogin(extraEnv?: Record<string, string>): Promise<LoginState>;
   /** 남은 한도. 두뇌가 조회를 지원하면 지금 값을, 아니면 마지막으로 알려 준 값을(없으면 null) 돌려준다. */
   readLimits?(extraEnv?: Record<string, string>): Promise<LimitsSnapshot | null>;
-  /** 로그인 위임. 사용자가 열 주소를 돌려주고 끝나기를 기다린다. 지원하지 않으면 없다. */
-  startLogin?(extraEnv?: Record<string, string>): Promise<LoginHandle>;
   run(prompt: string, options: BrainRunOptions): AsyncGenerator<BrainEvent, void>;
 }
 

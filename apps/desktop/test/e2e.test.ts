@@ -3,10 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSyn
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { LAUNCH } from "./launch.js";
 
-const APP = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const ELECTRON = join(REPO, "node_modules", "electron", "dist", "electron.exe");
 const WORKSPACE = join(REPO, "tests", "workspace");
 
 const tmpParent = join(REPO, "tests", ".desktop-tmp");
@@ -18,7 +17,7 @@ const shots = join(dir, "shots");
 function run(mode: "first" | "second"): Promise<Record<string, any>> {
   const out = join(dir, `${mode}.json`);
   return new Promise((resolve, reject) => {
-    const p = spawn(ELECTRON, [APP], {
+    const p = spawn(LAUNCH[0], LAUNCH[1], {
       env: {
         ...process.env,
         DRCO_USER_DATA: userData, DRCO_SELFTEST: mode, DRCO_SELFTEST_OUT: out, DRCO_SELFTEST_SHOTS: shots,

@@ -1,4 +1,5 @@
 /** 화면(렌더러)과 주고받는 값의 모양. 렌더러는 이 파일의 타입만 안다. */
+import type { Minutes } from "@drco/meeting";
 import type { Conversation, StoredMessage } from "@drco/assistant";
 
 export interface GrantView {
@@ -21,16 +22,46 @@ export interface AppState {
   onboarded: boolean;
   dbs: { id: string; name: string; shown: string; usable: boolean; reason: string | null; openFindings: number; analyzedAt: string | null }[];
 }
+export interface MeetingLine {
+  t0: number;
+  me: boolean;
+  text: string;
+}
+export interface MeetingView {
+  id: string;
+  /** 대화에서 시작하지 않은 회의는 빈 문자열 */
+  convId: string;
+  state: "recording" | "transcribing" | "writing" | "done" | "error";
+  title: string;
+  startedAt: string;
+  durationMs: number;
+  progress: number;
+  /** 나/상대방을 나눠 녹음했는가 */
+  two: boolean;
+  /** 끝나기 전까지 확정된 말 전부. 끝난 뒤에는 비어 있다(meetingLines 로 읽는다) */
+  lines: MeetingLine[];
+  /** 아직 바뀔 수 있는 임시 글 */
+  partial: MeetingLine[];
+  count: number;
+  minutes: Minutes | null;
+  error: string | null;
+  erased: boolean;
+  notes: string;
+  /** 회의록 파일을 그대로 두었거나 새로 만든 까닭 */
+  fileNote: string | null;
+  hasFile: boolean;
+}
+export interface MeetingListItem {
+  id: string;
+  title: string;
+  state: MeetingView["state"];
+  startedAt: string;
+  durationMs: number;
+  progress: number;
+}
 export interface BrainView {
-  id: "claude" | "gpt" | "gemini";
-  /** 고를 수 있는 두뇌 */
-  available: ("claude" | "gpt" | "gemini")[];
-  /** 남은 한도(두뇌가 알려 준 값). 없으면 null */
+  /** Claude 구독의 남은 한도(Claude 가 알려 준 값). 없으면 null */
   limits: { windows: { label: string; used: number; resetsAt: number | null }[]; reached: boolean; plan: string | null } | null;
-  /** 이 두뇌에서 제한 모드인 기능과 이유(온보딩·설정에서 알린다) */
-  limited: { feature: string; reason: string }[];
-  /** 기능 제한은 아니지만 알고 써야 하는 점(개인정보·한도 소모 등) */
-  notices: string[];
 }
 export interface GuidanceView {
   state: string;
@@ -179,10 +210,40 @@ export interface DrcoApi {
   state(): Promise<AppState>;
   createConversation(): Promise<Conversation>;
   messages(convId: string): Promise<StoredMessage[]>;
-  deleteConversation(convId: string): Promise<void>;
+  /** 녹음 중인 대화는 지우지 않고 false 를 돌려준다 */
+  deleteConversation(convId: string): Promise<boolean>;
+  // 회의 녹음
+  meetingPrepare(): Promise<void>;
+  /** 이 뒤 20초 동안만 마이크·컴퓨터 소리를 쓸 수 있다 */
+  meetingArm(): Promise<void>;
+  /** convId 가 비어 있으면 대화에 남기지 않고 회의 화면에서 시작한다 */
+  meetingStart(convId: string): Promise<MeetingView>;
+  meetingPcm(id: string, track: "mic" | "sys", pcm: ArrayBuffer): Promise<void>;
+  meetingStop(id: string): Promise<void>;
+  meetingRetry(id: string): Promise<void>;
+  meetingErase(id: string): Promise<void>;
+  meetingGet(id: string): Promise<MeetingView | null>;
+  meetingLines(id: string): Promise<MeetingLine[]>;
+  meetingOpen(id: string): Promise<{ ok: boolean; message?: string }>;
+  meetingActive(): Promise<string | null>;
+  meetingList(): Promise<MeetingListItem[]>;
+  meetingNotes(id: string, notes: string): Promise<void>;
+  meetingTitle(id: string, title: string): Promise<void>;
+  meetingTodo(id: string, index: number, done: boolean): Promise<void>;
+  meetingRegenerate(id: string): Promise<void>;
+  /** 회의록(마크다운)을 클립보드에 넣는다 */
+  meetingCopy(id: string): Promise<void>;
+  /** 이 회의에 대해 이어 물을 대화. 없으면 만든다 */
+  meetingConversation(id: string): Promise<string>;
+  onOpenMeeting(cb: (id: string) => void): void;
+  onMeeting(cb: (v: MeetingView) => void): void;
   ask(convId: string, text: string): Promise<void>;
   cancel(convId: string): Promise<void>;
   addFolder(): Promise<{ ok: boolean; message?: string }>;
+  /** 일하는 폴더를 스스로 찾는다. includeDeclined 면 전에 뺀 폴더도 다시 보여 준다 */
+  discoverFolders(includeDeclined: boolean): Promise<{ path: string; name: string; reason: string }[]>;
+  /** 방금 찾은 폴더 중 남긴 것만 허락한다 */
+  acceptFolders(paths: string[]): Promise<{ added: number }>;
   removeFolder(id: string): Promise<void>;
   addExclude(pattern: string, kind: "dir" | "file"): Promise<void>;
   removeExclude(pattern: string, kind: "dir" | "file"): Promise<void>;
@@ -208,8 +269,11 @@ export interface DrcoApi {
   onOpenConversation(cb: (id: string) => void): void;
   onOpenBriefing(cb: () => void): void;
   onboardLogin(): Promise<GuidanceView>;
-  setBrain(id: string): Promise<void>;
-  brainLogin(): Promise<{ ok: boolean; message?: string }>;
+  updateInfo(): Promise<{ version: string; feed: string; pending: boolean; rollbackTo: string | null; packaged: boolean }>;
+  updateSetFeed(v: string): Promise<void>;
+  updateCheck(): Promise<{ ok: boolean; message: string; version: string | null; rollbackTo: string | null }>;
+  updateRollback(): Promise<{ ok: boolean; message: string }>;
+  updateQuitAndInstall(): Promise<void>;
   onboardRecommend(): Promise<PackRecView[]>;
   onboardApply(ids: string[]): Promise<PlacementView[]>;
   onboardFirst(): Promise<FirstBriefingView>;

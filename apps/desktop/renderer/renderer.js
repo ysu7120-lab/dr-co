@@ -43,6 +43,7 @@ function addMessage(m) {
   body.className = "body";
   renderText(body, m.text);
   box.appendChild(body);
+  if (m.meta && m.meta.meeting) void window.renderMeeting(box, m.meta.meeting);
   if (m.role === "assistant" && m.sources && m.sources.length) {
     const label = document.createElement("div");
     label.className = "src-label";
@@ -82,6 +83,20 @@ function addError(text) {
   $("messages").scrollTop = $("messages").scrollHeight;
 }
 
+/** 오른쪽에 보이는 화면은 하나뿐이다. 왼쪽 메뉴의 표시도 함께 맞춘다 */
+const PAGES = ["setup", "onboard", "inbox", "briefing", "meetings", "meeting", "chat"];
+const NAV = { setup: "open-setup", inbox: "open-inbox", briefing: "open-briefing", meetings: "open-meetings", meeting: "open-meetings" };
+const shown = (page) => !$(page).classList.contains("hidden");
+function showPage(name) {
+  if (name !== "meeting") window.leaveMeeting?.(); // 적던 메모를 저장한다
+  for (const p of PAGES) $(p).classList.toggle("hidden", p !== name);
+  for (const id of new Set(Object.values(NAV))) {
+    $(id).classList.toggle("active", NAV[name] === id);
+    $(id).toggleAttribute("aria-current", NAV[name] === id);
+  }
+  if (name !== "chat") for (const li of document.querySelectorAll("#conv-list li.active")) li.classList.remove("active");
+}
+
 function setBusy(busy, text) {
   $("send").classList.toggle("hidden", busy);
   $("cancel").classList.toggle("hidden", !busy);
@@ -94,9 +109,7 @@ let openSeq = 0;
 async function openConversation(id) {
   const seq = ++openSeq;
   currentConv = id;
-  $("inbox").classList.add("hidden");
-  $("briefing").classList.add("hidden");
-  $("chat").classList.remove("hidden");
+  showPage("chat");
   const msgs = await api.messages(id);
   if (seq !== openSeq) return; // 그 사이 다른 대화를 열었다: 이 결과는 그리지 않는다
   $("messages").textContent = ""; // 받아 온 뒤에 지우고 한 번에 그린다(두 대화가 섞이지 않게)
@@ -117,7 +130,7 @@ function renderConvList() {
   ul.textContent = "";
   for (const c of state.conversations) {
     const li = document.createElement("li");
-    if (c.id === currentConv) li.classList.add("active");
+    if (c.id === currentConv && shown("chat")) li.classList.add("active");
     const t = document.createElement("span");
     t.className = "t";
     t.textContent = c.title;
@@ -127,7 +140,7 @@ function renderConvList() {
     x.title = "대화 삭제";
     x.addEventListener("click", async (e) => {
       e.stopPropagation();
-      await api.deleteConversation(c.id);
+      if (!(await api.deleteConversation(c.id))) { toast("녹음 중인 대화는 지울 수 없습니다. 먼저 녹음을 끝내 주세요."); return; }
       if (currentConv === c.id) currentConv = null;
       await refresh();
       if (!currentConv) await startConversation();
@@ -138,8 +151,21 @@ function renderConvList() {
   }
 }
 
+function renderClaude() {
+  const ready = state.login.state === "ready";
+  $("claude-status").textContent = ready ? "Claude Code 연결됨" : "Claude Code 연결 필요";
+  $("claude-status").classList.toggle("off", !ready);
+  $("claude-state").textContent = ready ? `연결됨 · ${state.login.text}` : state.login.text;
+  const bl = state.brain.limits;
+  $("limits").textContent = bl
+    ? `${bl.reached ? "한도에 도달했습니다. " : ""}구독 사용량: ${bl.windows.map((w) => `${w.label} ${Math.round(w.used * 100)}%`).join(" · ")}${bl.plan ? ` (${bl.plan})` : ""} · 자율 작업은 ${Math.round(state.autonomy.limitShare * 100)}%까지만 씁니다`
+    : "구독 사용량: 아직 알 수 없음";
+}
+
 function renderSetup() {
-  if (!$("setup").classList.contains("hidden")) void renderDbs();
+  renderClaude();
+  if (shown("setup")) void renderDbs();
+  if (document.activeElement !== $("me-input")) $("me-input").value = state.me || "";
   const ul = $("grant-list");
   ul.textContent = "";
   for (const g of state.grants) {
@@ -295,11 +321,10 @@ const renderDbs = serialized(async () => {
 });
 
 function showSetup(show) {
-  $("setup").classList.toggle("hidden", !show);
-  $("chat").classList.toggle("hidden", show);
-  if (show) { $("briefing").classList.add("hidden"); $("inbox").classList.add("hidden"); }
+  showPage(show ? "setup" : "chat");
   $("close-setup").classList.toggle("hidden", state.grants.length === 0);
-  if (show) { void renderDbs(); void renderPersona(); void renderConnectors(); void renderScreen(); }
+  if (show) { renderSetup(); void renderPersona(); void renderConnectors(); void renderScreen(); void refreshUpdate(); }
+  else renderConvList();
 }
 
 // ── 온보딩 ──
@@ -307,8 +332,7 @@ const OB_NAMES = ["폴더", "Claude", "직무", "배치", "브리핑"];
 let obStep = 0;
 function obShow(n) {
   obStep = n;
-  for (const el of ["setup", "chat", "briefing", "inbox"]) $(el).classList.add("hidden");
-  $("onboard").classList.remove("hidden");
+  showPage("onboard");
   const bar = $("ob-steps");
   bar.textContent = "";
   OB_NAMES.forEach((t, i) => {
@@ -320,6 +344,17 @@ function obShow(n) {
   for (let i = 1; i <= 5; i++) $(`ob-${i}`).classList.toggle("hidden", i !== n);
   window.__obStep = n;
 }
+/** 스스로 찾은 일하는 폴더. null 이면 아직 찾는 중 */
+let obFound = null;
+const obDropped = new Set();
+const obKept = () => (obFound || []).filter((f) => !obDropped.has(f.path) && !state.grants.some((g) => g.path.toLowerCase() === f.path.toLowerCase()));
+async function obDiscover() {
+  obFound = null;
+  renderObGrants();
+  try { obFound = await api.discoverFolders(true); } catch { obFound = []; }
+  window.__obFound = obFound.map((f) => f.path);
+  renderObGrants();
+}
 function renderObGrants() {
   const ul = $("ob-grants");
   ul.textContent = "";
@@ -329,38 +364,33 @@ function renderObGrants() {
     li.textContent = `${g.name}  ${g.path}`;
     ul.appendChild(li);
   }
-  $("ob-next-1").disabled = state.grants.length === 0;
-  $("ob-index").textContent = state.index.running ? "폴더를 살펴보는 중…" : state.grants.length ? `파일 ${state.index.files}개 파악함` : "";
-}
-const BRAIN_LABEL = { claude: "Claude", gpt: "GPT", gemini: "Gemini" };
-/** 두뇌 선택 상자·로그인 단추·제한 모드 안내를 그린다(설정 화면과 온보딩이 같은 코드를 쓴다) */
-function renderBrain(ids) {
-  const b = state.brain;
-  const sel = $(ids.select);
-  if (sel.options.length !== b.available.length || sel.value !== b.id) {
-    sel.textContent = "";
-    for (const id of b.available) { const o = document.createElement("option"); o.value = id; o.textContent = BRAIN_LABEL[id] || id; sel.appendChild(o); }
-    sel.value = b.id;
+  for (const f of obFound || []) {
+    if (state.grants.some((g) => g.path.toLowerCase() === f.path.toLowerCase())) continue;
+    const off = obDropped.has(f.path);
+    const li = document.createElement("li");
+    li.className = off ? "pl found muted" : "pl found";
+    const t = document.createElement("span");
+    t.textContent = `${f.name}  ${f.path}${f.reason ? "  —  " + f.reason : ""}`;
+    const b = document.createElement("button");
+    b.className = "ghost";
+    b.textContent = off ? "다시 넣기" : "빼기";
+    b.addEventListener("click", () => { if (off) obDropped.delete(f.path); else obDropped.add(f.path); renderObGrants(); });
+    li.append(t, b);
+    ul.appendChild(li);
   }
-  $(ids.login).classList.toggle("hidden", b.id !== "gpt" || state.login.state === "ready");
-  const lim = $(ids.limited);
-  lim.classList.toggle("hidden", b.limited.length === 0);
-  const parts = [];
-  if (b.limited.length) parts.push(`${BRAIN_LABEL[b.id]} 에서는 일부 기능이 제한됩니다: ` + b.limited.map((l) => `${l.feature}(${l.reason})`).join("; "));
-  for (const n of b.notices || []) parts.push(`알아 두세요: ${n}`);
-  lim.classList.toggle("hidden", parts.length === 0);
-  lim.textContent = parts.join("  ");
+  const n = obKept().length + state.grants.length;
+  $("ob-found-title").textContent = obFound === null ? "1. 일하는 폴더를 찾는 중…" : n ? `1. 일하는 폴더 ${n}개를 찾았습니다` : "1. 일하는 폴더를 찾지 못했습니다";
+  $("ob-next-1").disabled = obFound === null || n === 0;
+  $("ob-index").textContent = obFound !== null && n === 0 ? "아래 단추로 폴더를 하나 알려 주세요." : state.index.running ? "폴더를 살펴보는 중…" : "";
 }
-async function chooseBrain(id) {
-  await api.setBrain(id);
-  await refresh();
-}
-async function brainLogin() {
-  const r = await api.brainLogin();
-  toast(r.ok ? "브라우저에서 로그인을 마친 뒤 \"다시 확인\"을 누르세요." : r.message || "로그인을 시작하지 못했습니다.");
+async function refreshUpdate() {
+  const i = await api.updateInfo();
+  if (document.activeElement !== $("upd-feed")) $("upd-feed").value = i.feed;
+  $("upd-msg").textContent = `버전 ${i.version}${i.pending ? " · 새 버전을 받아 두었습니다(끌 때 설치)" : ""}`;
+  $("upd-rollback").classList.toggle("hidden", !i.rollbackTo);
+  if (i.rollbackTo) $("upd-rollback").textContent = `${i.rollbackTo} 으로 되돌리기`;
 }
 async function obLogin() {
-  renderBrain({ select: "ob-brain", login: "ob-brain-login", limited: "ob-limited" });
   const g = await api.onboardLogin();
   $("ob-login-title").textContent = g.title;
   const ol = $("ob-login-steps");
@@ -410,7 +440,7 @@ function renderPlacements(ul, list) {
 }
 async function showOnboard() {
   obShow(1);
-  renderObGrants();
+  void obDiscover();
 }
 const DAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const KIND_TEXT = { create: "새 파일", overwrite: "덮어쓰기", edit: "수정", delete: "삭제", move: "이동" };
@@ -500,6 +530,7 @@ const renderInbox = serialized(async () => {
     d.append(t, pre, warn, acts);
     box.appendChild(d);
   }
+  const blank = (text) => { const li = document.createElement("li"); li.className = "muted"; li.textContent = text; return li; };
   const jl = $("journal-list");
   jl.textContent = "";
   for (const j of await api.journal()) {
@@ -535,6 +566,7 @@ const renderInbox = serialized(async () => {
     li.append(n, run, del);
     dl.appendChild(li);
   }
+  if (!jl.children.length) jl.appendChild(blank("아직 실행한 것이 없습니다."));
   const sel = $("dg-root");
   sel.textContent = "";
   for (const g of state.grants.filter((x) => x.access === "readwrite")) {
@@ -543,13 +575,11 @@ const renderInbox = serialized(async () => {
     o.textContent = g.name;
     sel.appendChild(o);
   }
+  if (!sel.options.length) sel.appendChild(new Option("쓰기를 허락한 폴더 없음", ""));
 });
 
 async function showInbox() {
-  $("setup").classList.add("hidden");
-  $("chat").classList.add("hidden");
-  $("briefing").classList.add("hidden");
-  $("inbox").classList.remove("hidden");
+  showPage("inbox");
   await renderInbox();
 }
 
@@ -647,24 +677,15 @@ async function renderBriefing() {
     for (const e of p.entries) li.appendChild(renderEntry({ text: e.text, reason: e.reason, sources: e.sources, links: e.links, flags: [], status: "" }, true));
     ul.appendChild(li);
   }
-  if (feed.length === 0) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "새 소식이 없습니다."; ul.appendChild(li); }
-  $("me-input").value = state.me || "";
+  if (!ul.children.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "새 소식이 없습니다."; ul.appendChild(li); }
   const au = state.autonomy;
   $("budget").textContent = `오늘 자율 작업: ${au.spentTokens.toLocaleString()} / ${au.budgetTokens.toLocaleString()} 토큰${au.paused ? (au.pausedBy === "limit" ? " (구독 한도의 자율 작업 몫에 도달해 멈춤, 대화는 계속 가능)" : " (한도 도달, 대화는 계속 가능)") : ""}`;
-  renderBrain({ select: "brain-select", login: "brain-login", limited: "brain-limited" });
-  const bl = state.brain.limits;
-  $("limits").textContent = bl
-    ? `${bl.reached ? "한도에 도달했습니다. " : ""}구독 사용량: ${bl.windows.map((w) => `${w.label} ${Math.round(w.used * 100)}%`).join(" · ")}${bl.plan ? ` (${bl.plan})` : ""} · 자율 작업은 ${Math.round(au.limitShare * 100)}%까지만 씁니다`
-    : "구독 사용량: 아직 알 수 없음";
   if (state.unseen > 0) await api.markFeedSeen();
   window.__briefingShownAt = performance.now();
 }
 
 async function showBriefing() {
-  $("inbox").classList.add("hidden");
-  $("setup").classList.add("hidden");
-  $("chat").classList.add("hidden");
-  $("briefing").classList.remove("hidden");
+  showPage("briefing");
   await renderBriefing();
 }
 
@@ -687,9 +708,7 @@ async function refresh() {
   renderStatus();
   renderConvList();
   renderSetup();
-  const first = state.grants.length === 0;
-  if (first && state.onboarded) showSetup(true);
-  if (!$("onboard").classList.contains("hidden") && obStep === 1) renderObGrants();
+  if (shown("onboard") && obStep === 1) renderObGrants();
 }
 
 async function startConversation() {
@@ -701,7 +720,9 @@ async function startConversation() {
 let sending = false;
 async function send() {
   const text = $("input").value.trim();
-  if (!text || !state || state.grants.length === 0 || sending) return;
+  if (!text || !state || sending) return;
+  if (window.meetingIntent(text)) { $("input").value = ""; await window.openMeetingStart(); return; } // 회의 녹음은 폴더 허락이 없어도 된다
+  if (state.grants.length === 0) { toast("먼저 Dr.Co 가 볼 폴더를 허락해 주세요."); showSetup(true); return; }
   sending = true; // 대화를 만드는 사이 Enter 를 또 눌러도 두 번 보내지 않는다
   $("input").value = "";
   try { if (!currentConv) await startConversation(); } finally { sending = false; }
@@ -726,22 +747,29 @@ api.onEvent(({ convId, event }) => {
   $("input").focus();
   refresh();
 });
-api.onState(async () => { await refresh(); if (!$("briefing").classList.contains("hidden")) await renderBriefing(); if (!$("inbox").classList.contains("hidden")) await renderInbox(); });
+api.onState(async () => { await refresh(); if (shown("briefing")) await renderBriefing(); if (shown("inbox")) await renderInbox(); if (shown("setup")) await renderConnectors(); if (shown("meetings")) await window.renderMeetingList(); });
 
 $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
 $("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 $("cancel").addEventListener("click", () => { if (currentConv) api.cancel(currentConv); });
-$("new-conv").addEventListener("click", async () => { $("inbox").classList.add("hidden"); $("briefing").classList.add("hidden"); $("chat").classList.remove("hidden"); await startConversation(); });
+$("new-conv").addEventListener("click", async () => { showPage("chat"); await startConversation(); $("input").focus(); });
 $("open-briefing").addEventListener("click", showBriefing);
 $("open-inbox").addEventListener("click", showInbox);
 $("ob-add-folder").addEventListener("click", async () => {
   const r = await api.addFolder();
   $("ob-grant-msg").textContent = r.ok ? "" : r.message || "";
-  $("ob-grant-msg").className = r.ok ? "msg" : "msg msg-err";
+  $("ob-grant-msg").className = r.ok ? "msg-line" : "msg-line msg-err";
   await refresh();
   renderObGrants();
 });
-$("ob-next-1").addEventListener("click", async () => { obShow(2); await obLogin(); });
+$("ob-next-1").addEventListener("click", async () => {
+  // "다음"이 한 번의 허락이다: 남겨 둔 폴더만 읽기 전용으로 허락하고, 뺀 폴더는 기억해 다시 넣지 않는다
+  $("ob-next-1").disabled = true;
+  if ((obFound || []).length) await api.acceptFolders(obKept().map((f) => f.path));
+  await refresh();
+  obShow(2);
+  await obLogin();
+});
 $("ob-recheck").addEventListener("click", obLogin);
 $("ob-next-2").addEventListener("click", async () => { obShow(3); await obRecommend(); });
 $("ob-next-3").addEventListener("click", async () => {
@@ -768,10 +796,10 @@ $("ob-next-4").addEventListener("click", async () => {
   $("ob-finish").classList.remove("hidden");
   window.__obFirst = r;
 });
-$("ob-finish").addEventListener("click", async () => { await api.onboardFinish(); await refresh(); $("onboard").classList.add("hidden"); await showBriefing(); });
+$("ob-finish").addEventListener("click", async () => { await api.onboardFinish(); await refresh(); await showBriefing(); });
 api.onOpenBriefing(() => { if (state && state.onboarded) void showBriefing(); });
-api.onOpenConversation(async (id) => { $("onboard").classList.add("hidden"); await refresh(); await openConversation(id); });
-api.onProgress((t) => { if (!$("onboard").classList.contains("hidden")) $("ob-progress").textContent = t; });
+api.onOpenConversation(async (id) => { await refresh(); await openConversation(id); });
+api.onProgress((t) => { if (shown("onboard")) $("ob-progress").textContent = t; });
 const renderPersona = serialized(async () => {
   const st = await api.personaStatus();
   const box = $("persona-packs");
@@ -781,27 +809,27 @@ const renderPersona = serialized(async () => {
     const r = recs.get(p.id) || { packId: p.id, name: p.name, description: p.description, score: 0, recommended: false, reasons: [], agents: [] };
     box.appendChild(packCard(r, st.selected.includes(p.id)));
   }
-  for (const e of st.errors) { const d = document.createElement("div"); d.className = "msg msg-err"; d.textContent = `팩 파일 오류: ${e.file.split("\\").pop()}: ${e.message}`; box.appendChild(d); }
+  for (const e of st.errors) { const d = document.createElement("div"); d.className = "msg-line msg-err"; d.textContent = `팩 파일 오류: ${e.file.split("\\").pop()}: ${e.message}`; box.appendChild(d); }
   renderPlacements($("persona-placements"), st.placements);
 });
 $("conn-kind").addEventListener("change", syncConnForm);
 $("conn-add").addEventListener("click", async () => {
   const k = $("conn-kind").value;
   $("conn-msg").textContent = "연결하는 중…";
-  $("conn-msg").className = "msg";
+  $("conn-msg").className = "msg-line";
   const r = await api.connectorConnect({ kind: k, name: $("conn-name").value, baseUrl: $("conn-base").value, flavor: $("conn-flavor").value, email: $("conn-email").value, token: $("conn-token").value, fileKeys: $("conn-files").value });
   $("conn-msg").textContent = r.ok ? "연결했습니다" : r.error || "연결하지 못했습니다";
-  $("conn-msg").className = r.ok ? "msg" : "msg msg-err";
+  $("conn-msg").className = r.ok ? "msg-line" : "msg-line msg-err";
   if (r.ok) $("conn-token").value = "";
   await refresh();
   await renderConnectors();
 });
 $("conn-oauth").addEventListener("click", async () => {
   $("conn-msg").textContent = "브라우저에서 로그인하세요…";
-  $("conn-msg").className = "msg";
+  $("conn-msg").className = "msg-line";
   const r = await api.connectorOAuth({ clientId: $("conn-cid").value, clientSecret: $("conn-csecret").value, displayName: $("conn-display").value });
   $("conn-msg").textContent = r.ok ? "연결했습니다" : r.error || "연결하지 못했습니다";
-  $("conn-msg").className = r.ok ? "msg" : "msg msg-err";
+  $("conn-msg").className = r.ok ? "msg-line" : "msg-line msg-err";
   if (r.ok) $("conn-csecret").value = "";
   await refresh();
   await renderConnectors();
@@ -816,21 +844,34 @@ $("persona-apply").addEventListener("click", async () => {
 $("dg-add").addEventListener("click", async () => {
   const r = await api.delegationCreate({ name: $("dg-name").value, rootId: $("dg-root").value, rel: $("dg-rel").value, instruction: $("dg-instr").value, weekday: Number($("dg-day").value), time: $("dg-time").value });
   $("dg-msg").textContent = r.ok ? "" : r.message || "";
-  $("dg-msg").className = r.ok ? "msg" : "msg msg-err";
+  $("dg-msg").className = r.ok ? "msg-line" : "msg-line msg-err";
   if (r.ok) { $("dg-name").value = ""; $("dg-instr").value = ""; $("dg-rel").value = ""; }
   await renderInbox();
 });
-$("brain-select").addEventListener("change", () => void chooseBrain($("brain-select").value));
-$("ob-brain").addEventListener("change", async () => { await chooseBrain($("ob-brain").value); await obLogin(); });
-$("brain-login").addEventListener("click", () => void brainLogin());
-$("ob-brain-login").addEventListener("click", () => void brainLogin());
+$("upd-save").addEventListener("click", async () => { await api.updateSetFeed($("upd-feed").value); await refreshUpdate(); toast("업데이트 위치를 저장했습니다."); });
+$("upd-check").addEventListener("click", async () => { $("upd-msg").textContent = "확인 중…"; const r = await api.updateCheck(); await refreshUpdate(); toast(r.message); });
+$("upd-rollback").addEventListener("click", async () => {
+  if (!confirm("이전 버전으로 되돌립니다. 앱을 종료하고 이전 버전을 설치합니다. 계속할까요?")) return;
+  const r = await api.updateRollback();
+  toast(r.message);
+  if (r.ok) await api.updateQuitAndInstall();
+});
 $("me-save").addEventListener("click", async () => { await api.setMe($("me-input").value); toast("저장했습니다. 다음 브리핑부터 내 일만 보입니다."); await refresh(); });
+$("claude-recheck").addEventListener("click", async () => { $("claude-state").textContent = "확인하는 중…"; await api.onboardLogin(); await refresh(); });
 $("open-setup").addEventListener("click", () => showSetup(true));
 $("close-setup").addEventListener("click", () => showSetup(false));
 $("add-folder").addEventListener("click", async () => {
   const r = await api.addFolder();
   $("grant-msg").textContent = r.ok ? "" : r.message || "";
-  $("grant-msg").className = r.ok ? "msg" : "msg msg-err";
+  $("grant-msg").className = r.ok ? "msg-line" : "msg-line msg-err";
+  await refresh();
+});
+$("rediscover").addEventListener("click", async () => {
+  $("grant-msg").className = "msg-line";
+  $("grant-msg").textContent = "일하는 폴더를 찾는 중…";
+  const found = await api.discoverFolders(false);
+  const r = found.length ? await api.acceptFolders(found.map((f) => f.path)) : { added: 0 };
+  $("grant-msg").textContent = r.added ? `새로 찾은 폴더 ${r.added}개를 더했습니다.` : "새로 찾은 폴더가 없습니다.";
   await refresh();
 });
 $("add-exclude").addEventListener("click", async () => {

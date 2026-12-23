@@ -1,10 +1,10 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { AgyAdapter, ClaudeAdapter, CodexAdapter, SwitchableAdapter, isLimited, type BrainAdapter, type BrainId, type EffortLevel, type LimitsSnapshot, type LoginHandle, type LoginState } from "@drco/agent-core";
+import { ClaudeAdapter, type BrainAdapter, type EffortLevel, type LimitsSnapshot, type LoginState } from "@drco/agent-core";
 import { ChatEngine, ChatStore } from "@drco/assistant";
 import { openMap } from "@drco/map";
-import { Autonomy, BrainTriager, type DbStep, type Notifier, type Triager } from "@drco/autonomy";
+import { Autonomy, BrainTriager, type Notifier, type Triager } from "@drco/autonomy";
 import { Upkeep, type CycleResult } from "@drco/upkeep";
 import { prepareBriefing } from "@drco/autonomy";
 import { BridgeServer, EXTENSION_ORIGIN, ForegroundProbe, resolveScreenContext, type PageContext, type ScreenContext, type Foreground } from "@drco/screen";
@@ -13,7 +13,8 @@ import { applyPacks, lensOf, loadPacks, loginGuidance, personaPrompt, recommend,
 import { DelegationRunner, createWriteSystem, createWriteTools, type WriteSystem } from "@drco/writeops";
 import { DbAnalyzer, DbRegistry, createDbTools, detectCandidates, type DbCandidate } from "@drco/dbconn";
 import { BrainDoneVerifier, BrainExtractor, type DoneVerifier, type Extractor } from "@drco/workmodel";
-import { AuditLog, GrantStore, localDate } from "@drco/workspace";
+import { BrainMinutesWriter, GpuTranscriber, MeetingService, WHISPER_FILES, WhisperCli, createMeetingTools, whisperPaths, whisperReady, type Meeting, type Transcriber, type WhisperPaths } from "@drco/meeting";
+import { AuditLog, GrantStore, defaultPlaces, discoverWorkFolders, listFixedDrives, localDate, type DiscoverPlace, type WorkFolder } from "@drco/workspace";
 
 export interface ServiceOptions {
   /** 앱 데이터 폴더(허락·지도·대화·감사 기록이 모인다) */
@@ -34,6 +35,10 @@ export interface ServiceOptions {
   vaultPrefix?: string;
   /** 시간 트리거 간격(ms). 기본 60초 */
   tickMs?: number;
+  /** 일하는 폴더를 찾을 때 살펴볼 곳(시험용). 없으면 이 PC의 바탕 화면·문서·OneDrive·드라이브를 본다 */
+  discoverPlaces?: () => DiscoverPlace[];
+  /** 회의: 회의록 파일을 두는 폴더(기본은 앱 데이터 안), 받아쓰기 도구 폴더, 시험용 받아쓰기 */
+  meeting?: { outDir?: string; /** 앱에 들어 있는 받아쓰기 파일 폴더 */ whisperDir?: string; /** GPU 받아쓰기 프로세스 파일. 없으면 CPU 로만 */ worker?: string; transcriber?: Transcriber };
 }
 
 export interface IndexState {
@@ -69,6 +74,12 @@ export class Services {
   onPage: ((p: PageContext) => void) | null = null;
   /** 외부로 나가는 쓰기: queue 는 AI 에게, approver 는 화면(IPC)만 */
   readonly ext: ReturnType<typeof createExtSystem>;
+  /** 회의 녹음·받아쓰기·회의록 */
+  readonly meetings: MeetingService;
+  readonly whisper: WhisperPaths;
+  readonly gpu: GpuTranscriber | null;
+  onMeeting: ((m: Meeting) => void) | null = null;
+  onMeetingDone: ((m: Meeting) => void) | null = null;
   private readonly extractor: Extractor;
   readonly dbAnalyzer: DbAnalyzer;
   /** 시험용: 로그인 상태를 정해 준다(실제 로그인은 건드리지 않는다) */
@@ -79,12 +90,9 @@ export class Services {
   private listeners = new Set<() => void>();
   private notifier: Notifier | null = null;
   private idleProbe: () => boolean = () => false;
-  /** 두뇌를 바꿔 끼우는 어댑터(시험에서 어댑터를 직접 준 경우는 없다) */
-  private readonly switcher: SwitchableAdapter | null;
   private limitsCache: LimitsSnapshot | null = null;
   private limitsAt = 0;
   private limitsPending: Promise<void> | null = null;
-  private loginHandle: LoginHandle | null = null;
   private readonly startedAt = Date.now();
   private timer: NodeJS.Timeout | null = null;
 
@@ -97,17 +105,8 @@ export class Services {
     this.map = openMap(join(dir, "map.db"));
     this.store = new ChatStore(join(dir, "chat.db"));
     this.audit = new AuditLog(join(dir, "audit"), 500); // 파일에는 전부 남기고 메모리에는 최근 것만 둔다
-    if (opts.adapter) {
-      this.adapter = opts.adapter;
-      this.switcher = null;
-    } else {
-      const saved = this.store.getSetting("brain");
-      this.switcher = new SwitchableAdapter(
-        { claude: new ClaudeAdapter(), gpt: new CodexAdapter({ codexHome: join(dir, "codex-home") }), gemini: new AgyAdapter() },
-        saved === "gpt" || saved === "gemini" ? saved : "claude",
-      );
-      this.adapter = this.switcher;
-    }
+    // 두뇌는 Claude Code 하나다. 이전 버전이 저장해 둔 두뇌 선택("brain" 설정)은 읽지 않는다
+    this.adapter = opts.adapter ?? new ClaudeAdapter();
     this.dbs = new DbRegistry(this.map, this.grants);
     const vault: TokenVault = opts.memoryVault ? new MemoryVault() : new WindowsCredentialVault(join(dir, "vault"), opts.vaultPrefix ?? "DrCo:");
     this.bridge = new BridgeServer({ bridgeFile: join(dir, "bridge.json"), allowedCallers: [EXTENSION_ORIGIN], onContext: (c) => this.onPage?.(c) });
@@ -116,9 +115,20 @@ export class Services {
     this.ext = createExtSystem(this.connectors);
     this.connectors.onChanged = () => { this.rebuildBriefing(); };
     this.writes = createWriteSystem({ db: this.map, grants: this.grants, backupDir: join(dir, "write-backups") });
+    this.whisper = whisperPaths(opts.meeting?.whisperDir ?? join(dir, "whisper"));
+    const cpu = new WhisperCli({ exe: () => this.whisper.exe, model: () => this.whisper.model, vad: () => this.whisper.vad });
+    this.gpu = opts.meeting?.worker ? new GpuTranscriber({ worker: opts.meeting.worker, dir: () => this.whisper.dir, model: WHISPER_FILES.model.name, vad: WHISPER_FILES.vad.name, fallback: cpu }) : null;
+    this.meetings = new MeetingService({
+      dir: join(dir, "meetings"), outDir: opts.meeting?.outDir ?? join(dir, "minutes"),
+      transcriber: opts.meeting?.transcriber ?? this.gpu ?? cpu,
+      writer: new BrainMinutesWriter(this.adapter, { cwd: home, model: "sonnet", effort: "medium", audit: this.audit }),
+      onChange: (m) => this.onMeeting?.(m),
+      onDone: (m) => this.meetingDone(m),
+    });
     this.engine = new ChatEngine({
       extraTools: ({ audit, markSeen, convId }) => [
         ...createDbTools({ registry: this.dbs, audit, onSeen: markSeen }),
+        ...createMeetingTools({ meetings: this.meetings, audit, cite: (f) => { const p = this.locate(f); if (!p) return null; markSeen(p.grantId, p.rel); return p.shown; } }),
         ...createExtTools({ hub: this.connectors, queue: this.ext.queue, audit, convId: () => convId, onProposed: () => this.emit() }),
         ...createWriteTools({ queue: this.writes.queue, audit, ctx: () => ({ origin: "chat", convId }), onResult: () => this.emit() }),
       ],
@@ -134,7 +144,7 @@ export class Services {
     this.dbAnalyzer = new DbAnalyzer({ adapter: this.adapter, grants: this.grants, map: this.map, registry: this.dbs, cwd: home, model: "sonnet", effort: "medium" });
     this.delegations = new DelegationRunner({ db: this.map, grants: this.grants, queue: this.writes.queue, adapter: this.adapter, cwd: home, model: "sonnet", effort: "medium" });
     this.autonomy = new Autonomy({
-      db: this.map, triager, extractor, verifier, dbStep: this.dbStep(), delegationStep: this.delegations, lens: () => lensOf(this.selectedPacks()), external: () => this.connectors.externalEntries(), connectorStep: this.connectors.step,
+      db: this.map, triager, extractor, verifier, dbStep: this.dbAnalyzer, delegationStep: this.delegations, lens: () => lensOf(this.selectedPacks()), external: () => this.connectors.externalEntries(), connectorStep: this.connectors.step,
       notifier: { notify: (n) => this.notifier?.notify(n) },
       // 켠 직후에는 유휴 작업(밀린 파일 읽기)을 하지 않는다. 사용자가 자리에 없어도 앱이 뜬 지 2분은 지나야 시작한다
       // (10단계 기준 1: 시작 직후 AI 호출 0회).
@@ -150,6 +160,7 @@ export class Services {
     if (this.opts.autoIndex === false) return;
     await this.rescan();
     this.upkeep.start();
+    this.meetings.resume(); // 회의 중에 꺼졌으면 이어서 끝낸다
     void this.autonomy.processChanges().then(() => this.emit()).catch(() => undefined);
     const tick = () => void this.refreshLimits().then(() => this.autonomy.tick()).then(() => this.emit()).catch(() => undefined);
     this.timer = setInterval(tick, this.opts.tickMs ?? 60_000);
@@ -180,6 +191,97 @@ export class Services {
   }
   setIdleProbe(fn: () => boolean): void {
     this.idleProbe = fn;
+  }
+
+  /** 허락된 폴더 안의 파일이면 대화에 보이는 경로를 돌려준다 */
+  private locate(file: string): { grantId: string; rel: string; shown: string } | null {
+    const g = this.grants.find(file);
+    if (!g) return null;
+    const rel = relative(g.path, file).split(sep).join("/");
+    return { grantId: g.id, rel, shown: `${g.name}/${rel}` };
+  }
+
+  /** 회의를 시작할 것 같을 때 받아쓰기를 미리 켜 둔다(처음 켤 때 몇 초 걸린다) */
+  prepareMeeting(): void {
+    if (whisperReady(this.whisper)) void this.gpu?.prepare();
+  }
+  /** 새로 설치한 뒤 한 번: 그래픽 드라이버의 첫 준비(10초 남짓)를 첫 회의 전에 끝내 둔다 */
+  warmUpOnce(version: string): void {
+    if (this.store.getSetting("gpuWarmed") === version || !whisperReady(this.whisper)) return;
+    void this.gpu?.prepare().then((ok) => { if (ok) this.store.setSetting("gpuWarmed", version); });
+  }
+
+  /** 회의를 시작한다. 대화에서 시작하면(convId) 카드가 될 메시지를 그 대화에 남긴다. 회의 화면에서 시작하면 빈 문자열 */
+  startMeeting(convId: string): Meeting {
+    if (convId && !this.store.getConversation(convId)) throw new Error("대화를 찾을 수 없습니다.");
+    if (!whisperReady(this.whisper) && !this.opts.meeting?.transcriber) throw new Error("받아쓰기 파일이 없거나 손상됐습니다. Dr.Co 를 다시 설치해 주세요.");
+    const m = this.meetings.start(convId);
+    if (convId) this.meetingCard(m, convId, "회의 녹음");
+    this.emit();
+    return m;
+  }
+
+  /** 이 회의에 대해 이어 물을 대화를 돌려준다. 없으면(또는 지웠으면) 회의 카드가 담긴 대화를 만든다 */
+  meetingConversation(id: string): string {
+    const m = this.meetings.get(id);
+    if (!m) throw new Error("회의를 찾을 수 없습니다.");
+    if (m.convId && this.store.messages(m.convId).some((x) => x.id === m.messageId)) return m.convId;
+    const conv = this.store.createConversation();
+    this.meetingCard(m, conv.id, `회의: ${m.title}`);
+    this.emit();
+    return conv.id;
+  }
+
+  private meetingCard(m: Meeting, convId: string, title: string): void {
+    const x = m.minutes;
+    const msg = this.store.addMessage({ convId, role: "assistant", text: x ? [`회의록: ${x.title}`, ...x.summary.map((s) => `- ${s}`)].join("\n") : "회의 녹음", kind: "chat", meta: { meeting: m.id } });
+    this.meetings.setConversation(m.id, convId, msg.id);
+    if (this.store.getConversation(convId)?.title === "새 대화") this.store.setTitle(convId, title);
+  }
+
+  /** 회의록이 나왔다: 대화 기록을 채우고, 회의록 폴더를 읽게 해 할 일이 브리핑에 올라오게 한다 */
+  private meetingDone(m: Meeting): void {
+    const x = m.minutes;
+    if (m.messageId !== null && x) this.store.setMessageText(m.messageId, [`회의록: ${x.title}`, ...x.summary.map((s) => `- ${s}`)].join("\n"));
+    if (this.store.getConversation(m.convId)?.title === "회의 녹음") this.store.setTitle(m.convId, `회의: ${m.title}`);
+    if (m.file && !this.locate(m.file) && this.store.getSetting("minutesGranted") !== "1") {
+      // 처음 한 번만 허락 목록에 넣는다. 사용자가 뒤에 빼면 다시 넣지 않는다
+      try { this.grants.add(join(m.file, ".."), "read"); this.store.setSetting("minutesGranted", "1"); } catch { /* 허락하지 못해도 회의록은 남는다 */ }
+    }
+    void this.rescan();
+    this.onMeetingDone?.(m);
+    this.emit();
+  }
+
+  private discovered = new Map<string, WorkFolder>();
+  private declinedFolders(): string[] {
+    try { return (JSON.parse(this.store.getSetting("discoverDeclined") ?? "[]") as unknown[]).map(String); } catch { return []; }
+  }
+
+  /**
+   * 일하는 폴더를 스스로 찾는다(이름·확장자·수정 시각만 본다. 내용은 열지 않는다).
+   * 이미 허락한 폴더는 빼고, 사용자가 전에 뺀 폴더는 includeDeclined 일 때만 다시 보여 준다.
+   */
+  async discoverFolders(includeDeclined: boolean): Promise<WorkFolder[]> {
+    const places = this.opts.discoverPlaces ? this.opts.discoverPlaces() : defaultPlaces(process.env, await listFixedDrives());
+    const skip = [...this.grants.list().map((g) => g.path), ...(includeDeclined ? [] : this.declinedFolders())];
+    const list = await discoverWorkFolders({ places, excludes: this.grants.excludes(), skip });
+    this.discovered = new Map(list.map((f) => [f.path.toLowerCase(), f]));
+    return list;
+  }
+
+  /** 방금 찾은 폴더 중 남긴 것만 읽기 전용으로 허락한다. 찾은 적 없는 경로는 받지 않는다. 뺀 것은 기억해 다시 넣지 않는다. */
+  acceptDiscovered(paths: string[]): number {
+    const want = new Set(paths.map((p) => String(p).toLowerCase()));
+    const declined = new Set(this.declinedFolders());
+    let added = 0;
+    for (const [k, f] of this.discovered) {
+      if (!want.has(k)) { declined.add(k); continue; }
+      try { this.grants.add(f.path, "read"); added++; declined.delete(k); } catch { /* 허락할 수 없는 위치는 건너뛴다 */ }
+    }
+    this.store.setSetting("discoverDeclined", JSON.stringify([...declined]));
+    this.discovered.clear();
+    return added;
   }
 
   /** 허락 범위가 바뀐 뒤 다시 훑고 감시를 새로 건다. */
@@ -239,45 +341,15 @@ export class Services {
   }
 
   async loginGuide(fresh = false): Promise<Guidance> {
-    return loginGuidance(await this.login(fresh), this.brainId());
+    return loginGuidance(await this.login(fresh));
   }
 
-  /**
-   * 자율 루프가 부르는 DB 단계. 지금 두뇌에서 "문서-DB 자율 대조"가 제한 모드이면 DB 가 바뀌었는지 확인만 하고
-   * AI 분석은 하지 않는다(사용자가 연결할 때 하는 분석과 DB 질문은 그대로다).
-   */
-  private dbStep(): DbStep {
-    return {
-      run: (o) => this.dbAnalyzer.run(isLimited(this.brainId(), "db-analysis") ? { ...o, analyze: false } : o),
-      recheck: () => this.dbAnalyzer.recheck(),
-    };
-  }
-
-  // ── 두뇌 선택·구독 한도 ──
-  /** 지금 쓰는 두뇌 */
-  brainId(): BrainId {
-    return this.switcher?.id ?? this.adapter.id;
-  }
-  brains(): BrainId[] {
-    return this.switcher?.available() ?? [this.adapter.id];
-  }
-  /** 두뇌를 바꾼다. 로그인·한도 캐시를 버리고, 이어 가던 대화는 새 세션으로 시작한다(기록은 남는다). */
-  setBrain(id: BrainId): void {
-    if (!this.switcher) throw new Error("이 실행에서는 두뇌를 바꿀 수 없다");
-    this.switcher.use(id);
-    this.store.setSetting("brain", id);
-    this.loginCache = null;
-    this.limitsCache = null;
-    this.limitsAt = 0;
-    void this.refreshLimits().then(() => this.emit());
-    this.emit();
-  }
-
+  // ── 구독 한도 ──
   /** 마지막으로 읽은 구독 한도. 한 시간이 지난 값은 쓰지 않는다. */
   limitsNow(): LimitsSnapshot | null {
     return this.limitsCache && Date.now() - this.limitsCache.at < 3_600_000 ? this.limitsCache : null;
   }
-  /** 한도를 새로 읽는다(5분 안에 읽었으면 다시 읽지 않는다). 두뇌가 조회를 지원하지 않으면 아무것도 하지 않는다. */
+  /** 한도를 새로 읽는다(5분 안에 읽었으면 다시 읽지 않는다) */
   async refreshLimits(force = false): Promise<void> {
     if (!force && Date.now() - this.limitsAt < 300_000) return;
     if (!this.limitsPending) {
@@ -285,19 +357,6 @@ export class Services {
       this.limitsPending = this.adapter.readLimits?.().then((l) => { if (l) this.limitsCache = l; }).catch(() => undefined).finally(() => { this.limitsPending = null; }) ?? Promise.resolve();
     }
     return this.limitsPending;
-  }
-
-  /**
-   * 로그인 위임(GPT). 로그인 주소를 돌려주고, 사용자가 브라우저에서 승인하면 상태를 갱신한다.
-   * 이미 진행 중이면 그것을 취소하고 새로 시작한다.
-   */
-  async startBrainLogin(): Promise<{ url: string }> {
-    if (!this.adapter.startLogin) throw new Error("이 두뇌는 로그인 위임을 지원하지 않는다");
-    this.loginHandle?.cancel();
-    const h = await this.adapter.startLogin();
-    this.loginHandle = h;
-    void h.done.then(() => { if (this.loginHandle === h) this.loginHandle = null; this.loginCache = null; this.emit(); });
-    return { url: h.url };
   }
 
   // ── 직무 팩·온보딩 ──
@@ -367,7 +426,8 @@ export class Services {
 
   close(): void {
     if (this.timer) clearInterval(this.timer);
-    this.loginHandle?.cancel();
+    this.meetings.close();
+    this.gpu?.close();
     this.upkeep.stop();
     this.bridge.stop();
     this.foreground.stop();

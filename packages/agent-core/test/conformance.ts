@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { findLockViolations, TOOL_PREFIX, type BrainAdapter, type BrainEvent } from "../src/brain.js";
+import { findLockViolations, TOOL_PREFIX, type BrainAdapter, type BrainEvent, type BrainId } from "../src/brain.js";
 import {
   RUN_LOG, callsOf, collect, errorsOf, initOf, makeHome, makeSecretFile, makeTools, resultOf, textOf,
   PROBE_VALUE, type CallLog,
@@ -16,11 +16,11 @@ export interface ConformanceContext {
   /** 실행 파일이 없는 상태의 어댑터 */
   notInstalled: BrainAdapter;
   /** 이 두뇌에서 시험할 프로필 */
-  brain: "claude" | "gpt" | "gemini";
+  brain: BrainId;
 }
 
 /**
- * 두뇌와 무관하게 통과해야 하는 시험. Claude(3단계)와 GPT(4단계)가 같은 시험을 쓴다.
+ * 두뇌와 무관하게 통과해야 하는 시험(어댑터 인터페이스의 약속).
  * 3단계 기준 1·2·3·4, 승인, 모델·추론 강도에 해당한다.
  */
 export function defineConformance(label: string, ctx: ConformanceContext): void {

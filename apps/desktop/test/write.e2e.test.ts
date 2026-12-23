@@ -3,10 +3,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { LAUNCH } from "./launch.js";
 
-const APP = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const ELECTRON = join(REPO, "node_modules", "electron", "dist", "electron.exe");
 const tmpParent = join(REPO, "tests", ".desktop-tmp");
 mkdirSync(tmpParent, { recursive: true });
 const dir = realpathSync.native(mkdtempSync(join(tmpParent, "wr-")));
@@ -17,7 +16,7 @@ const out = join(dir, "write.json");
 describe("데스크톱 앱: 쓰기와 승인 (실제 Electron 창 + 실제 Claude)", () => {
   it("대화로 부탁하면 승인함에 카드가 쌓이고, 누르기 전에는 안 바뀌며, 승인하면 실행되고, 되돌리면 원래대로다", async () => {
     const r = await new Promise<Record<string, any>>((resolve, reject) => {
-      const p = spawn(ELECTRON, [APP], {
+      const p = spawn(LAUNCH[0], LAUNCH[1], {
         env: { ...process.env, DRCO_USER_DATA: join(dir, "userData"), DRCO_SELFTEST: "write", DRCO_SELFTEST_OUT: out, DRCO_SELFTEST_SHOTS: join(dir, "shots"), DRCO_SELFTEST_GRANT: workspace, DRCO_MODEL: "sonnet", DRCO_EFFORT: "medium", ELECTRON_ENABLE_LOGGING: "1" },
         stdio: ["ignore", "pipe", "pipe"],
       });

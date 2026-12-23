@@ -91,6 +91,11 @@ export class ChatStore {
     return { id, convId: m.convId, role: m.role, text: m.text, kind: m.kind ?? null, sources: m.sources ?? [], at, meta: m.meta ?? {} };
   }
 
+  /** 끝난 뒤 내용이 정해지는 메시지(회의 등)의 글을 바꾼다 */
+  setMessageText(id: number, text: string): void {
+    this.db.prepare("UPDATE messages SET text = ? WHERE id = ?").run(text, id);
+  }
+
   messages(convId: string): StoredMessage[] {
     return (this.db.prepare("SELECT * FROM messages WHERE conv_id = ? ORDER BY id").all(convId) as Record<string, unknown>[]).map((r) => ({
       id: Number(r.id), convId: String(r.conv_id), role: r.role as "user" | "assistant", text: String(r.text), kind: (r.kind as AnswerKind | null) ?? null,

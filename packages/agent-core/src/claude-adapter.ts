@@ -50,6 +50,15 @@ function cleanEnv(env: Record<string, string | undefined>): NodeJS.ProcessEnv {
   return out;
 }
 
+/**
+ * 저장된 대화 세션 번호에서 Claude 가 이어 갈 수 있는 것만 돌려준다. 이전 버전은 두뇌 이름을 앞에 붙여 저장했다:
+ * "claude:…" 은 이어 가고, 다른 두뇌("gpt:…"·"gemini:…")의 것은 이어 가지 않고 새로 시작한다.
+ */
+export function claudeSession(saved: string | undefined): string | undefined {
+  const m = /^([a-z]+):(.*)$/s.exec(saved ?? "");
+  return m ? (m[1] === "claude" && m[2] ? m[2] : undefined) : saved || undefined;
+}
+
 export class ClaudeAdapter implements BrainAdapter {
   readonly id = "claude" as const;
   readonly inertTools: readonly string[] = [];
@@ -125,6 +134,7 @@ export class ClaudeAdapter implements BrainAdapter {
       if (st.state === "ready" && !o.extraEnv) this.loginOkUntil = Date.now() + 5 * 60_000;
     }
 
+    const resume = claudeSession(o.resume);
     const readTools = o.tools.filter((t) => t.access === "read");
     const server = createSdkMcpServer({
       name: "drco",
@@ -158,7 +168,7 @@ export class ClaudeAdapter implements BrainAdapter {
       ...(o.model ? { model: o.model } : {}),
       ...(o.effort ? { effort: o.effort } : {}),
       ...(o.maxTurns ? { maxTurns: o.maxTurns } : {}),
-      ...(o.resume ? { resume: o.resume } : {}),
+      ...(resume ? { resume } : {}),
     };
 
     const toolNames = o.tools.map((t) => t.name);

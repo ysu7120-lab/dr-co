@@ -1,6 +1,7 @@
+import { cpus } from "node:os";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { BrowserWindow } from "electron";
+import { app, type BrowserWindow } from "electron";
 import type { Services } from "./services.js";
 
 interface Ctx {
@@ -205,6 +206,184 @@ export async function runSelftest(mode: string, c: Ctx): Promise<void> {
       await js("document.querySelector('#inbox-cards .extcard .ext-approve').click()");
       await waitFor("document.querySelectorAll('#inbox-cards .extcard').length === 0", 10_000, "카드 처리");
       result.postsAfter = (await fetch(`${E.jira}/__posts`).then((r) => r.json())) as unknown;
+    } else if (mode === "longmeeting") {
+      // 긴 회의를 실제 속도로 녹음하며 받아쓰기가 밀리는지, 메모리가 느는지 10초마다 적는다. 처음과 끝 1분만 빼고 창을 최소화한다
+      const sec = Number(process.env.DRCO_SELFTEST_SECONDS);
+      const click = (sel: string) => c.win.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(sel)}).click()`, true);
+      await click("#open-meetings");
+      await js("document.getElementById('mt-new-sys').checked = false");
+      await click("#mt-new");
+      await waitFor("!document.getElementById('meeting').classList.contains('hidden') && !document.getElementById('md-live').classList.contains('hidden')", 15_000, "녹음 시작");
+      const t0 = Date.now();
+      const m = c.services.meetings.list()[0]!;
+      const samples: Record<string, unknown>[] = [];
+      result.samples = samples;
+      // 밀렸을 때 까닭을 알 수 있게 한 번 받아쓸 때마다 걸린 시간과 길(GPU/CPU), PC 전체 CPU 사용률을 적는다
+      const passes: Record<string, unknown>[] = [];
+      result.passes = passes;
+      const spy = (x: any, via: string) => {
+        const real = x.transcribe.bind(x);
+        x.transcribe = async (pcm: Buffer, signal?: AbortSignal, o?: { interim?: boolean }) => {
+          const p: Record<string, unknown> = { via, at: +((Date.now() - t0) / 1000).toFixed(1), len: +(pcm.length / 32000).toFixed(1), interim: !!o?.interim };
+          passes.push(p);
+          const b = Date.now();
+          try { const said = await real(pcm, signal, o); p.chars = said.map((s: { text: string }) => s.text).join("").length; return said; } catch (e) { p.err = String(e); throw e; } finally { p.ms = Date.now() - b; }
+        };
+      };
+      if (c.services.gpu) { spy(c.services.gpu, "gpu"); spy((c.services.gpu as any).o.fallback, "cpu"); }
+      const cpuNow = () => cpus().reduce((a, x) => { const all = Object.values(x.times).reduce((n, v) => n + v, 0); return [a[0]! + all - x.times.idle, a[1]! + all]; }, [0, 0]);
+      let cpu0 = cpuNow();
+      for (let next = 10; next <= sec; next += 10) {
+        await sleep(Math.max(0, t0 + next * 1000 - Date.now()));
+        if (next > 60 && next < sec - 60) { if (!c.win.isMinimized()) c.win.minimize(); } else if (c.win.isMinimized()) c.win.restore();
+        const t = m.tracks.mic;
+        const cpu1 = cpuNow();
+        const cpu = Math.round((100 * (cpu1[0]! - cpu0[0]!)) / Math.max(1, cpu1[1]! - cpu0[1]!));
+        cpu0 = cpu1;
+        const j0 = Date.now();
+        const dom = await js<number>("document.querySelectorAll('#md-lines .mline:not(.partial)').length");
+        samples.push({ s: next, cpu, behind: t ? +((t.bytes - t.cursor) / 32000).toFixed(1) : null, lost: +(next - m.durationMs / 1000).toFixed(1), lines: m.segments.length, dom, uiMs: Date.now() - j0, mainMB: Math.round(process.memoryUsage().rss / 1e6), uiMB: Math.round(app.getAppMetrics().filter((x) => x.type === "Tab").reduce((n, x) => n + x.memory.workingSetSize, 0) / 1000), gpu: c.services.gpu?.device ?? null, min: c.win.isMinimized() });
+        writeFileSync(`${out}.live`, JSON.stringify({ samples, passes }));
+      }
+      await shot("50-long-recording.png");
+      const t1 = Date.now();
+      await click("#md-stop");
+      await waitFor("(!document.getElementById('md-tabs').classList.contains('hidden') && !document.querySelector('#md-status .mbusy')) || document.querySelector('#md-status .msg-err')", 600_000, "회의록");
+      result.finishMs = Date.now() - t1;
+      result.meeting = { state: m.state, error: m.error, durationMs: m.durationMs, wall: t1 - t0, segments: m.segments, minutes: m.minutes, md: m.file && readFileSync(m.file, "utf8") };
+      await shot("51-long-summary.png");
+    } else if (mode === "meeting") {
+      // 대화창에서 회의 녹음을 시작 → 회의 중 받아쓰기 → 끝내기 → 회의록 → 그 회의에 대해 묻기 (실제 받아쓰기 모델과 실제 Claude)
+      const click = (sel: string) => c.win.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(sel)}).click()`, true);
+      result.refusedBefore = await js<string>("navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'open', e => e.name)");
+      await js("(async () => { await startConversation(); })()");
+      await js("(() => { const i = document.getElementById('input'); i.value = '회의 녹음 시작해줘'; document.getElementById('composer').requestSubmit(); })()");
+      await waitFor("document.getElementById('mt-go')", 10_000, "시작 카드");
+      await js("document.getElementById('mt-sys').checked = false");
+      await shot("20-meeting-start.png");
+      const t0 = Date.now();
+      await click("#mt-go");
+      await waitFor("document.querySelector('.mcard[data-state=recording]')", 15_000, "녹음 시작");
+      result.activeWhileRecording = c.services.meetings.active() !== null;
+      result.deleteRefused = await js("(async () => (await window.drco.deleteConversation(currentConv)) === false)()");
+      const sec = Number(process.env.DRCO_SELFTEST_SECONDS);
+      // 회의 페이지에서 메모를 적으면서 받아쓰기가 올라와도 칸과 커서가 그대로인지 본다
+      await click(".mcard .mpage");
+      await waitFor("!document.getElementById('meeting').classList.contains('hidden')", 10_000, "회의 페이지");
+      await js("document.getElementById('md-notes').focus()");
+      await c.win.webContents.insertText("박지훈 님이 1월 8일까지 자주 묻는 질문을 갱신");
+      await js("document.getElementById('md-notes').setSelectionRange(3, 3)");
+      await waitFor("document.querySelector('#md-lines .mline')", sec * 1000, "회의 중 받아쓰기");
+      result.firstLineMs = Date.now() - t0;
+      await waitFor("document.querySelector('#md-lines .mline:not(.partial)')", sec * 1000, "첫 확정 문장");
+      result.firstFinalMs = Date.now() - t0;
+      await waitFor("document.querySelectorAll('#md-lines .mline:not(.partial)').length >= 3", sec * 1000, "세 문장");
+      result.caret = await js("(() => { const n = document.getElementById('md-notes'); return { focus: document.activeElement.id, at: n.selectionStart, value: n.value }; })()");
+      await shot("21-recording.png");
+      await js("openConversation(currentConv)");
+      await waitFor("document.querySelector('.mcard[data-state=recording] .mline')", 10_000, "대화창 카드");
+      await shot("22-chat-card-live.png");
+      result.notesSaved = c.services.meetings.list()[0]!.notes;
+      while (Date.now() - t0 < sec * 1000) await sleep(200);
+      await click("#rec-time");
+      await waitFor("!document.getElementById('meeting').classList.contains('hidden') && document.querySelector('#md-lines .mline')", 10_000, "회의 페이지로");
+      await shot("23-recording-end.png");
+      const t1 = Date.now();
+      await click("#md-stop");
+      await waitFor("(!document.getElementById('md-tabs').classList.contains('hidden') && !document.querySelector('#md-status .mbusy')) || document.querySelector('#md-status .msg-err')", 240_000, "회의록");
+      result.finishMs = Date.now() - t1;
+      const m = c.services.meetings.list()[0]!;
+      result.meeting = { id: m.id, state: m.state, error: m.error, durationMs: m.durationMs, segments: m.segments, minutes: m.minutes, file: m.file, md: m.file && readFileSync(m.file, "utf8"), wall: t1 - t0 };
+      await shot("24-summary.png");
+      // 할 일 체크, 근거 시각으로 이동, 제목 고치기, 복사
+      await click("#md-summary .todos input");
+      await js("(() => { const t = document.getElementById('md-title'); t.value = '환불 출시 회의'; t.dispatchEvent(new Event('change')); })()");
+      await sleep(400);
+      result.edited = { done: m.minutes?.todos[0]?.done, title: m.title, md: m.file && readFileSync(m.file, "utf8"), fileNote: m.fileNote ?? null };
+      await click("#md-summary button.anchor");
+      result.jumped = await js<boolean>("!document.getElementById('md-script-wrap').classList.contains('hidden') && !!document.querySelector('#md-lines .mline.hit')");
+      await shot("25-script.png");
+      await click("#md-tabs [data-tab=notes]");
+      await shot("26-notes.png");
+      await js("[...document.querySelectorAll('#md-actions button')].find(b => b.textContent === '복사').click()");
+      await sleep(300);
+      result.copied = c.opened.at(-1) ?? "";
+      await click("#open-meetings");
+      await waitFor("document.querySelector('#mt-list .mrow .chip.done')", 10_000, "회의록 목록");
+      await shot("27-list.png");
+      await js("openConversation(currentConv)");
+      await waitFor("document.querySelector('.mcard[data-state=done] .mlist')", 10_000, "대화창 카드");
+      await shot("28-chat-card-done.png");
+      const before = c.opened.length;
+      await click(".mcard .row button");
+      await sleep(300);
+      result.opened = c.opened.slice(before);
+      const t2 = Date.now();
+      while (c.services.index.running || !(c.services.map.prepare("SELECT count(*) n FROM files WHERE rel_path LIKE '%.md'").get() as { n: number }).n) { if (Date.now() - t2 > 30_000) throw new Error("회의록이 색인되지 않았다"); await sleep(200); }
+      result.grants = c.services.grants.list().map((g) => ({ name: g.name, access: g.access }));
+      await js("window.__n = document.querySelectorAll('#messages .msg.assistant, #messages .msg.error').length");
+      await ask("방금 회의에서 회귀 테스트는 누가 언제까지 하기로 했지?");
+      result.answer = (await snap()).msgs.slice(-1)[0];
+      await shot("29-chat-answer.png");
+      // 다시 열어도 카드가 그대로 그려진다
+      await js("openConversation(currentConv)");
+      await waitFor("document.querySelector('.mcard[data-state=done] .mlist')", 10_000, "다시 열기");
+      result.refusedAfter = await js<string>("navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'open', e => e.name)");
+      // 회의록 화면의 "새 회의": 한 번 누르면 바로 녹음한다(끝내지 않고 종료하므로 AI 를 더 부르지 않는다)
+      c.services.rebuildBriefing();
+      await click("#open-meetings");
+      await js("document.getElementById('mt-new-sys').checked = false");
+      const t3 = Date.now();
+      await click("#mt-new");
+      await waitFor("!document.getElementById('meeting').classList.contains('hidden') && !document.getElementById('md-live').classList.contains('hidden')", 15_000, "새 회의 녹음");
+      await waitFor("document.querySelector('#md-lines .mline')", 60_000, "새 회의 첫 글");
+      result.newMeeting = { firstLineMs: Date.now() - t3, convId: c.services.meetings.active()?.convId ?? null };
+      await shot("30-new-meeting.png");
+      // 나머지 화면과 좁은 창(약 900px)
+      const size = c.win.getSize();
+      for (const [w, tag] of [[size[0]!, ""], [900, "-narrow"]] as const) {
+        c.win.setSize(w, size[1]!);
+        await sleep(300);
+        await click("#open-briefing");
+        await sleep(600);
+        await shot(`31-briefing${tag}.png`);
+        await click("#open-setup");
+        await sleep(1500);
+        await shot(`32-settings${tag}.png`);
+        await click("#open-inbox");
+        await sleep(600);
+        await shot(`33-inbox${tag}.png`);
+        await click("#open-meetings");
+        await sleep(400);
+        await shot(`34-list${tag}.png`);
+        await js(`(() => { const r = document.querySelector('#mt-list .mrow .chip.done').closest('.mrow'); r.click(); })()`);
+        await sleep(600);
+        await shot(`35-summary${tag}.png`);
+        await js("openConversation(currentConv)");
+        await sleep(600);
+        await shot(`36-chat${tag}.png`);
+      }
+      result.overflow = await js<number>("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+    } else if (mode === "loopback") {
+      if (process.env.DRCO_SELFTEST_SECONDS) setTimeout(() => c.win.minimize(), 6000); // 뒤에 있을 때도 소리가 빠지지 않는지 길게 잰다
+      // 컴퓨터 소리 녹음: 앱이 낸 1kHz 소리가 실제로 잡히는지 크기만 잰다(소리는 저장하지 않고, 재는 동안 스피커는 음소거된다)
+      result.loop = await c.win.webContents.executeJavaScript(`(async () => {
+        await window.drco.meetingArm();
+        const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        for (const v of s.getVideoTracks()) { v.stop(); s.removeTrack(v); }
+        const ctx = new AudioContext({ sampleRate: 16000 });
+        const power = (a) => { let re = 0, im = 0; for (let i = 0; i < a.length; i++) { re += a[i] * Math.cos(2 * Math.PI * 1000 * i / 16000); im += a[i] * Math.sin(2 * Math.PI * 1000 * i / 16000); } return Math.hypot(re, im) / a.length; };
+        const got = []; let samples = 0; const tap = captureAudio(s, (b) => { samples += b.byteLength / 2; got.push(power(new Int16Array(b))); }); const w0 = performance.now();
+        await new Promise(r => setTimeout(r, 1600));
+        const quiet = Math.max(...got); got.length = 0;
+        const o = new OscillatorNode(ctx, { frequency: 1000 }); const g = new GainNode(ctx, { gain: 0.05 }); o.connect(g).connect(ctx.destination); o.start();
+        await new Promise(r => setTimeout(r, 2500)); o.stop();
+        const r = { tracks: s.getAudioTracks().length, quiet, tone: Math.max(...got), chunks: got.length };
+        const hold = ${Number(process.env.DRCO_SELFTEST_SECONDS) || 0};
+        if (hold) { const s0 = samples, a0 = performance.now(); await new Promise(r => setTimeout(r, hold * 1000)); r.held = { wall: (performance.now() - a0) / 1000, audio: (samples - s0) / 16000 }; }
+        tap.stop();
+        s.getTracks().forEach(t => t.stop()); await ctx.close(); return r;
+      })()`, true);
     } else if (mode === "onboard") {
       // 처음 실행 → 폴더 → Claude 확인 → 직무 추천 → 적용·배치 → 첫 브리핑까지, 실제 창과 실제 Claude 로
       const T0 = Date.now();
@@ -213,16 +392,19 @@ export async function runSelftest(mode: string, c: Ctx): Promise<void> {
       const text = (sel: string) => js<string>(`document.querySelector(${JSON.stringify(sel)})?.textContent ?? ''`);
       result.firstScreen = await js<number>("window.__obStep");
       await shot("11-onboard-1.png");
-      await js("document.getElementById('ob-add-folder').click()");
-      await waitFor("document.querySelectorAll('#ob-grants li').length === 1", 20_000, "폴더 허락");
+      // 폴더를 고르지 않는다: 앱이 스스로 찾은 폴더가 보이고 "다음"만 누른다
+      await waitFor("!document.getElementById('ob-next-1').disabled", 60_000, "일하는 폴더 찾기");
+      result.found = await js<string[]>("window.__obFound");
+      result.grantsBeforeNext = c.services.grants.list().length;
+      await shot("11-onboard-1-found.png");
+      mark("folder");
+      await js("document.getElementById('ob-next-1').click()");
       const t1 = Date.now();
       while (c.services.index.running || !c.services.index.lastFinishedAt) {
         if (Date.now() - t1 > 120_000) throw new Error("색인이 끝나지 않았다");
         await sleep(200);
       }
-      await waitFor("!document.getElementById('ob-next-1').disabled", 10_000, "다음 단추");
-      mark("folder");
-      await js("document.getElementById('ob-next-1').click()");
+      result.granted = c.services.grants.list().map((g) => ({ path: g.path, access: g.access }));
       await waitFor("window.__obStep === 2 && document.getElementById('ob-login-title').textContent !== ''", 20_000, "Claude 확인");
       result.login = { state: await js<string>("window.__obLogin"), title: await text("#ob-login-title"), steps: await js<string[]>("[...document.querySelectorAll('#ob-login-steps li')].map(l => l.textContent)"), nextDisabled: await js<boolean>("document.getElementById('ob-next-2').disabled") };
       await shot("12-onboard-2.png");

@@ -22,3 +22,11 @@ tests/.writeops-tmp/
 tests/.persona-tmp/
 tests/.connectors-tmp/
 tests/.screen-tmp/
+apps/desktop/stage/
+apps/desktop/release/
+apps/desktop/release-selftest/
+apps/desktop/release-bundled/
+tests/.install-test/
+apps/desktop/release-install-test/
+tests/.whisper/
+tests/.*.log

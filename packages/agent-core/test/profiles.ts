@@ -14,7 +14,7 @@ export interface TestProfile {
   effort: EffortLevel;
   /** 실제 실행된 모델 이름에 들어 있어야 하는 문자열 */
   expectModel: string;
-  /** 요청한 이름이 별칭이라 실제 이름과 달라야 하는가 (Claude 는 별칭을 쓰고 GPT 는 정식 이름을 쓴다) */
+  /** 요청한 이름이 별칭이라 실제 이름과 달라야 하는가 */
   aliased: boolean;
 }
 
@@ -25,31 +25,5 @@ export const PROFILES: Record<BrainId, ProfileSet> = {
     mechanic: { name: "mechanic", model: "haiku", effort: "low", expectModel: "haiku", aliased: true },
     triage: { name: "triage", model: "haiku", effort: "low", expectModel: "haiku", aliased: true },
     work: { name: "work", model: "sonnet", effort: "medium", expectModel: "sonnet", aliased: true },
-  },
-  // GPT: mechanic·triage 는 가장 작은 등급(Luna) low, work 는 Claude 의 sonnet 과 같은 등급인 Sol medium(16단계에서 정했다).
-  // 비교 측정용으로 DRCO_TEST_WORK_MODEL 로 work 의 모델을 바꿀 수 있다(예: gpt-6-luna). 기본값은 제품이 쓰는 값이다.
-  gpt: {
-    mechanic: { name: "mechanic", model: "gpt-5.6-luna", effort: "low", expectModel: "luna", aliased: false },
-    triage: { name: "triage", model: "gpt-5.6-luna", effort: "low", expectModel: "luna", aliased: false },
-    work: {
-      name: "work",
-      model: process.env.DRCO_TEST_WORK_MODEL ?? "gpt-6.2-sol",
-      effort: "medium",
-      expectModel: (process.env.DRCO_TEST_WORK_MODEL ?? "gpt-6.2-sol").replace(/^gpt-[\d.]+-/, ""),
-      aliased: false,
-    },
-  },
-  // Gemini(Antigravity): 이 계정(무료·Plus)에서 쓸 수 있는 계열은 Helium 과 Hydrogen 이다(`agy models`).
-  // mechanic·triage 는 가장 빠른 Helium low, work 는 Hydrogen medium. 비교 측정용으로 DRCO_TEST_WORK_MODEL 로 바꿀 수 있다.
-  gemini: {
-    mechanic: { name: "mechanic", model: "gemini-helium", effort: "low", expectModel: "helium", aliased: false },
-    triage: { name: "triage", model: "gemini-helium", effort: "low", expectModel: "helium", aliased: false },
-    work: {
-      name: "work",
-      model: process.env.DRCO_TEST_WORK_MODEL ?? "gemini-4-hydrogen",
-      effort: "medium",
-      expectModel: (process.env.DRCO_TEST_WORK_MODEL ?? "gemini-4-hydrogen").replace(/^gemini-(\d+-)?/, ""),
-      aliased: false,
-    },
   },
 };

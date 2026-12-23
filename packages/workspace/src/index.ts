@@ -5,3 +5,4 @@ export { redactSecrets, redactSecretsDetailed } from "./redact.js";
 export { AuditLog, type AuditEntry, type OutboundEntry } from "./audit.js";
 export { createWorkspaceTools, type WorkspaceContext } from "./tools.js";
 export { localDate } from "./time.js";
+export { discoverWorkFolders, defaultPlaces, listFixedDrives, type DiscoverPlace, type DiscoverOptions, type WorkFolder } from "./discover.js";

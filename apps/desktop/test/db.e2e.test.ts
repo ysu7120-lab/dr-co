@@ -3,10 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, cpSync 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { LAUNCH } from "./launch.js";
 
-const APP = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const ELECTRON = join(REPO, "node_modules", "electron", "dist", "electron.exe");
 
 const tmpParent = join(REPO, "tests", ".desktop-tmp");
 mkdirSync(tmpParent, { recursive: true });
@@ -18,7 +17,7 @@ const out = join(dir, "db.json");
 describe("데스크톱 앱: DB 연결 (실제 Electron 창 + 실제 Claude)", () => {
   it("설정 화면에서 DB 를 읽기 전용으로 연결하면, 묻지 않아도 문서와 어긋난 수치가 피드에 올라온다", async () => {
     const r = await new Promise<Record<string, any>>((resolve, reject) => {
-      const p = spawn(ELECTRON, [APP], {
+      const p = spawn(LAUNCH[0], LAUNCH[1], {
         env: { ...process.env, DRCO_USER_DATA: join(dir, "userData"), DRCO_SELFTEST: "db", DRCO_SELFTEST_OUT: out, DRCO_SELFTEST_SHOTS: join(dir, "shots"), DRCO_SELFTEST_GRANT: workspace, ELECTRON_ENABLE_LOGGING: "1" },
         stdio: ["ignore", "pipe", "pipe"],
       });

@@ -43,6 +43,7 @@ const progressText = (name: string, input: unknown): string => {
   if (short === "workspace_recent_changes") return "최근 바뀐 파일 확인";
   if (short === "workspace_list") return `폴더 보기: ${String(a.path ?? "")}`;
   if (short === "db_schema") return a.connection ? `DB 구조 확인: ${String(a.connection)}` : "연결된 DB 확인";
+  if (short === "meeting_list" || short === "meeting_transcript") return "녹음한 회의 확인";
   if (short === "db_query") return `DB 조회: ${String(a.connection ?? "")}`;
   if (short === "file_write" || short === "file_edit" || short === "file_delete" || short === "file_move") return `승인 요청 올리는 중: ${String(a.path ?? "")}`;
   return short;

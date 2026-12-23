@@ -3,10 +3,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { LAUNCH } from "./launch.js";
 
-const APP = fileURLToPath(new URL("..", import.meta.url));
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const ELECTRON = join(REPO, "node_modules", "electron", "dist", "electron.exe");
 const tmpParent = join(REPO, "tests", ".desktop-tmp");
 mkdirSync(tmpParent, { recursive: true });
 
@@ -16,7 +15,7 @@ function run(name: string, extraEnv: Record<string, string> = {}): Promise<Recor
   cpSync(join(REPO, "tests", "workspace"), workspace, { recursive: true });
   const out = join(dir, "onboard.json");
   return new Promise((resolve, reject) => {
-    const p = spawn(ELECTRON, [APP], {
+    const p = spawn(LAUNCH[0], LAUNCH[1], {
       env: { ...process.env, DRCO_USER_DATA: join(dir, "userData"), DRCO_SELFTEST: "onboard", DRCO_SELFTEST_OUT: out, DRCO_SELFTEST_SHOTS: join(dir, "shots"), DRCO_SELFTEST_GRANT: workspace, DRCO_MODEL: "sonnet", DRCO_EFFORT: "medium", ELECTRON_ENABLE_LOGGING: "1", ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -51,6 +50,11 @@ describe("데스크톱 앱: 온보딩 (실제 Electron 창 + 실제 Claude)", ()
     expect(r.error, JSON.stringify(r.snapshot)).toBeUndefined();
     expect(r.ok).toBe(true);
     expect(r.firstScreen).toBe(1); // 첫 실행은 온보딩 첫 화면
+    // 폴더를 고르지 않는다: 앱이 스스로 찾고, "다음" 전에는 아무것도 허락되지 않으며, 찾은 폴더만 읽기 전용으로 허락된다
+    const ws = join(r.dir, "workspace").toLowerCase();
+    expect(r.found.map((p: string) => p.toLowerCase())).toEqual([ws]);
+    expect(r.grantsBeforeNext).toBe(0);
+    expect(r.granted.map((g: any) => [g.path.toLowerCase(), g.access])).toEqual([[ws, "read"]]);
     expect(r.login.state).toBe("ready");
     // 기준 3: 추천
     const checked = r.packs.filter((p: any) => p.checked).map((p: any) => p.name);
