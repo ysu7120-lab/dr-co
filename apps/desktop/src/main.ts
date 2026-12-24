@@ -8,7 +8,7 @@ import { GrantError } from "@drco/workspace";
 import type { Foreground } from "@drco/screen";
 import { SELF_EXES, askArgFromArgv, explorerMenuCommand, nativeHostRegistered, registerExplorerMenu, registerNativeHost, unregisterExplorerMenu, type PageContext, type ScreenContext } from "@drco/screen";
 import { Services } from "./services.js";
-import { cleanSegments, type Meeting, type TrackName } from "@drco/meeting";
+import { MEETING_KINDS, cleanSegments, names, type Meeting, type TrackName } from "@drco/meeting";
 import type { OverlayView, ScreenStatus } from "./ipc.js";
 import type { MeetingLine, MeetingListItem, MeetingView } from "./ipc.js";
 import type { AppState, AskEvent, BrainView, BriefingView, ConnectorView, ConnectInput, DbCandidateView, DelegationView, ExtCardView, FeedView, FirstBriefingView, GuidanceView, JournalView, PackRecView, PersonaStatus, PlacementView, WriteCardView } from "./ipc.js";
@@ -160,15 +160,17 @@ function feedView(): FeedView[] {
 // ── 회의 녹음 ──
 /** 사용자가 "녹음 시작"을 누른 직후에만 마이크·컴퓨터 소리를 연다 */
 let captureUntil = 0;
-const lineOf = (s: Meeting["segments"][number]): MeetingLine => ({ t0: s.t0, me: s.track === "mic", text: s.text });
+const lineOf = (s: Meeting["segments"][number]): MeetingLine => ({ t0: s.t0, t1: s.t1, me: s.track === "mic", text: s.text });
 function meetingView(m: Meeting): MeetingView {
   const done = m.state === "done";
   return {
     id: m.id, convId: m.convId, state: m.state, title: m.title, startedAt: m.startedAt, durationMs: m.durationMs, progress: services.meetings.progress(m),
     two: !!m.tracks.sys && m.segments.some((s) => s.track === "sys"),
     lines: done ? [] : cleanSegments(m.segments).map(lineOf),
-    partial: m.state === "recording" ? services.meetings.interim(m).map((s) => ({ t0: s.t0, me: s.track === "mic", text: s.text })) : [],
+    partial: m.state === "recording" ? services.meetings.interim(m).map((s) => ({ t0: s.t0, t1: s.t0, me: s.track === "mic", text: s.text })) : [],
     count: m.segments.length, minutes: m.minutes, error: m.error, erased: m.erased, notes: m.notes ?? "", fileNote: m.fileNote ?? null, hasFile: !!m.file,
+    people: m.people ?? "", kind: m.kind ?? "general", ask: m.ask ?? "", rev: m.rev ?? 0,
+    editable: services.meetings.editable(m), canUndo: services.meetings.canUndo(m), hasAudio: m.audio && !m.erased && m.state !== "recording",
   };
 }
 function registerMeeting(): void {
@@ -221,6 +223,36 @@ function registerMeeting(): void {
     if (SELFTEST) opened.push(text); else clipboard.writeText(text); // 시험은 사용자의 클립보드를 건드리지 않는다
   }));
   ipcMain.handle("meeting:conversation", guard((id: string) => services.meetingConversation(String(id))));
+  const trackOf = (me: unknown): "mic" | "sys" => (me === true ? "mic" : "sys");
+  ipcMain.handle("meeting:settings", guard(() => ({ words: services.meetingWords(), kinds: Object.entries(MEETING_KINDS).map(([id, k]) => ({ id, label: k.label })) })));
+  ipcMain.handle("meeting:words", guard((t: string) => services.setMeetingWords(String(t))));
+  ipcMain.handle("meeting:people", guard((id: string, t: string) => mt.setPeople(String(id), String(t))));
+  ipcMain.handle("meeting:style", guard((id: string, k: string, ask: string) => mt.setStyle(String(id), String(k), String(ask))));
+  const learned = new Map<string, string>(); // 마지막 바꾸기에서 단어장에 넣은 말(되돌리면 함께 뺀다)
+  ipcMain.handle("meeting:edit", guard((id: string, t0: number, me: boolean, was: string, text: string) => {
+    const done = mt.editLine(String(id), Number(t0), trackOf(me), String(was), String(text));
+    if (done) learned.delete(String(id));
+    return done;
+  }));
+  ipcMain.handle("meeting:replace", guard((id: string, find: string, to: string, learn: boolean) => {
+    const n = mt.replaceText(String(id), String(find), String(to));
+    const changed = n.lines + n.minutes > 0;
+    if (changed) learned.delete(String(id));
+    const added = changed && learn === true && services.learnWord(String(to));
+    if (added) learned.set(String(id), names(String(to))[0]!);
+    return { ...n, learned: added };
+  }));
+  ipcMain.handle("meeting:undo", guard((id: string) => {
+    const done = mt.undo(String(id));
+    const word = learned.get(String(id));
+    if (done && word) services.forgetWord(word);
+    learned.delete(String(id));
+    return done;
+  }));
+  ipcMain.handle("meeting:audio", guard((id: string, t0: number, t1: number, me: boolean) => {
+    const b = mt.audio(String(id), trackOf(me), Number(t0), Number(t1));
+    return b ? new Uint8Array(b) : null;
+  }));
   ipcMain.handle("meeting:open", guard(async (id: string) => {
     const f = mt.get(String(id))?.file;
     if (!f || !existsSync(f)) return { ok: false, message: "회의록 파일을 찾을 수 없습니다. 옮기거나 지웠을 수 있습니다." };

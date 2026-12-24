@@ -17,19 +17,20 @@ try {
     send({ ready: false, why: "GPU 가 없다" });
   } else {
     const vad = (await TranscribeModel.load(vadName, { backend: "cpu" })).createVadSession();
-    const run = async (pcm) => (await model.transcribe(pcm, { language: "ko", timestamps: "segment" })).segments.map((s) => ({ t0: s.t0Ms, t1: s.t1Ms, text: s.text }));
+    // 단어장은 prompt 로 준다. vocabulary 옵션은 같은 효과에 8배 느렸다
+    const run = async (pcm, hint) => (await model.transcribe(pcm, { language: "ko", timestamps: "segment", ...(hint ? { prompt: hint } : {}) })).segments.map((s) => ({ t0: s.t0Ms, t1: s.t1Ms, text: s.text }));
     await run(new Float32Array(16000)); // 첫 계산에만 걸리는 준비를 말이 시작되기 전에 끝낸다
     const t = performance.now();
     await run(new Float32Array(16000));
     send({ ready: true, device: d.description || d.name, passMs: Math.round(performance.now() - t) });
-    process.on("message", async ({ id, pcm }) => {
+    process.on("message", async ({ id, pcm, hint }) => {
       try {
         const b = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
         const f = new Float32Array(b.length >> 1);
         for (let i = 0; i < f.length; i++) f[i] = b.readInt16LE(i * 2) / 32768;
         // 말소리가 없는 소리(침묵, 키보드, 기침)를 주면 모델이 "감사합니다" 같은 말을 지어낸다
         const { segments } = await vad.run(f, { minSpeechMs: 100 });
-        send({ id, said: segments.length ? await run(f) : [] });
+        send({ id, said: segments.length ? await run(f, hint) : [] });
       } catch (e) { send({ id, error: String(e?.message ?? e) }); }
     });
   }

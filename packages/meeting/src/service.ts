@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BYTES_PER_SEC, FRAME, endpoint, levels, voiceThreshold } from "./pcm.js";
-import { renderMinutes, type Minutes, type MinutesWriter } from "./minutes.js";
-import type { SpokenText, Transcriber } from "./transcribe.js";
+import { MEETING_KINDS, renderMinutes, type MeetingKind, type Minutes, type MinutesWriter } from "./minutes.js";
+import { hintText, names, type SpokenText, type Transcriber } from "./transcribe.js";
 
 /** mic: 내 마이크. sys: 컴퓨터에서 나는 소리(화상회의 상대방) */
 export type TrackName = "mic" | "sys";
@@ -50,6 +50,13 @@ export interface Meeting {
   fileHash?: string;
   /** 파일을 그대로 두었거나 새로 만든 까닭 */
   fileNote?: string | null;
+  /** 참석자(쉼표로 적은 그대로). 받아쓰기와 요약이 이 표기를 따른다 */
+  people?: string;
+  /** 회의 유형과 요약에 바라는 점 */
+  kind?: MeetingKind;
+  ask?: string;
+  /** 받아쓴 글을 고칠 때마다 오른다(화면이 다시 읽는다) */
+  rev?: number;
 }
 /** 아직 바뀔 수 있는 임시 글. 저장하지 않고 segments 에도 넣지 않는다 */
 export interface Interim {
@@ -107,6 +114,8 @@ export interface MeetingDeps {
   live?: { pauseMs?: number; maxSeconds?: number; interimSeconds?: number };
   /** 녹음 소리 보관 기간(일) */
   keepAudioDays?: number;
+  /** 사용자의 단어장 */
+  words?: () => string[];
 }
 
 /** 밀렸거나 녹음이 끝난 뒤에 한 번에 받아쓰는 길이(프레임). 모델이 한 번에 듣는 30초 안 */
@@ -122,6 +131,8 @@ export class MeetingService {
   private readonly busy = new Map<string, Promise<void>>();
   private readonly abort = new AbortController();
   private closed = false;
+  /** 마지막으로 고치기 전 상태(한 번 되돌리기). 앱을 끄면 사라진다 */
+  private readonly before = new Map<string, { segments: Segment[]; minutes: Minutes | null; title: string }>();
   /** 트랙별 0.1초마다의 소리 크기(말이 멈추는 곳을 찾는다) */
   private readonly loud = new Map<string, number[]>();
   private readonly heard = new Map<string, Heard>();
@@ -244,6 +255,87 @@ export class MeetingService {
       if (x) x.done = done;
     }));
   }
+  setPeople(id: string, people: string): void {
+    this.changed(this.edit(this.must(id), (m) => { m.people = String(people).slice(0, 1000); }));
+  }
+  setStyle(id: string, kind: string, ask: string): void {
+    const m = this.must(id);
+    m.kind = Object.hasOwn(MEETING_KINDS, kind) ? (kind as MeetingKind) : "general";
+    m.ask = String(ask).replace(/\s+/g, " ").trim().slice(0, 500);
+    this.changed(m);
+  }
+
+  /** 받아쓴 글은 회의가 다 끝난 뒤에만 고친다(받아쓰는 중에 줄이 바뀌지 않게) */
+  editable(m: Meeting): boolean { return (m.state === "done" || m.state === "error") && !m.erased; }
+  canUndo(m: Meeting): boolean { return this.editable(m) && this.before.has(m.id); }
+  /** 한 줄 고치기. 비우면 그 줄을 지운다 */
+  editLine(id: string, t0: number, track: TrackName, was: string, text: string): boolean {
+    const m = this.must(id);
+    const i = this.editable(m) ? m.segments.findIndex((s) => s.t0 === t0 && s.track === track && s.text === was) : -1;
+    const next = String(text).replace(/\s+/g, " ").trim().slice(0, 2000);
+    if (i < 0 || next === was) return false;
+    this.remember(m);
+    if (next) (m.segments[i] as Segment).text = next;
+    else m.segments.splice(i, 1);
+    this.touched(m);
+    return true;
+  }
+  /** 받아쓴 글과 회의록에서 한 번에 바꾼다(메모는 사용자가 쓴 글이라 그대로 둔다) */
+  replaceText(id: string, find: string, to: string): { lines: number; minutes: number } {
+    const m = this.must(id);
+    const none = { lines: 0, minutes: 0 };
+    const what = String(find).trim().slice(0, 100);
+    const next = String(to).trim().slice(0, 100);
+    if (!what || what === next || !this.editable(m)) return none;
+    const re = new RegExp(what.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    const n = { ...none };
+    const swap = (text: string, at: "lines" | "minutes"): string => text.replace(re, () => { n[at]++; return next; });
+    const has = (t: string) => { re.lastIndex = 0; return re.test(t); };
+    const x = m.minutes;
+    const written = x ? [x.title, ...x.summary, ...x.topics.flatMap((t) => [t.title, ...t.points]), ...[...x.decisions, ...x.todos, ...x.open].flatMap((i) => [i.text, i.quote ?? ""]), ...x.todos.map((t) => t.owner ?? "")] : [];
+    if (![...m.segments.map((s) => s.text), ...written].some(has)) return none;
+    this.remember(m);
+    for (const s of m.segments) s.text = swap(s.text, "lines").trim();
+    m.segments = m.segments.filter((s) => s.text);
+    this.edit(m, (mm) => {
+      const d = mm.minutes;
+      if (!d) return;
+      const w = (t: string) => swap(t, "minutes");
+      d.title = w(d.title);
+      mm.title = d.title;
+      d.summary = d.summary.map(w);
+      for (const t of d.topics) { t.title = w(t.title); t.points = t.points.map(w); }
+      for (const i of [...d.decisions, ...d.todos, ...d.open]) { i.text = w(i.text); if (i.quote) i.quote = w(i.quote); }
+      for (const t of d.todos) if (t.owner) t.owner = w(t.owner);
+    });
+    this.touched(m);
+    return n;
+  }
+  undo(id: string): boolean {
+    const m = this.must(id);
+    const was = this.before.get(id);
+    if (!was || !this.editable(m)) return false;
+    this.before.delete(id);
+    this.edit(m, (mm) => {
+      mm.segments = was.segments;
+      mm.title = was.title;
+      // 그 뒤에 한 체크는 그대로 둔다
+      mm.minutes = was.minutes && { ...was.minutes, todos: was.minutes.todos.map((t, i) => ({ ...t, done: mm.minutes?.todos[i]?.done })) };
+    });
+    this.touched(m);
+    return true;
+  }
+  /** 한 줄의 녹음 소리(16kHz 16비트 모노). 앞뒤로 조금 더 담는다. 없으면 null */
+  audio(id: string, track: TrackName, t0: number, t1: number): Buffer | null {
+    const m = this.must(id);
+    const t = m.tracks[track];
+    if (!t || !m.audio || m.erased || m.state === "recording" || !existsSync(this.audioFile(m, track))) return null;
+    const at = (ms: number) => Math.min(t.bytes, Math.max(0, Math.round(((ms - t.offsetMs) / 1000) * BYTES_PER_SEC) & ~1));
+    const from = at(t0 - 300);
+    const to = Math.min(at(t1 + 500), from + 60 * BYTES_PER_SEC);
+    return to > from ? this.read(m, track, from, to) : null;
+  }
+
   /** 복사해 갈 마크다운. 회의록이 아직 없으면 메모와 받아쓴 글 */
   markdown(id: string): string {
     const m = this.must(id);
@@ -279,6 +371,7 @@ export class MeetingService {
     m.segments = [];
     if (m.minutes) for (const x of [...m.minutes.decisions, ...m.minutes.todos, ...m.minutes.open]) x.quote = null;
     m.erased = true;
+    this.before.delete(m.id);
     this.changed(m);
   }
 
@@ -308,6 +401,14 @@ export class MeetingService {
   private changed(m: Meeting): void {
     this.save(m);
     this.d.onChange?.(m);
+  }
+
+  private remember(m: Meeting): void {
+    this.before.set(m.id, structuredClone({ segments: m.segments, minutes: m.minutes, title: m.title }));
+  }
+  private touched(m: Meeting): void {
+    m.rev = (m.rev ?? 0) + 1;
+    this.changed(m);
   }
 
   private pump(m: Meeting): void {
@@ -347,7 +448,8 @@ export class MeetingService {
     const again = m.minutes !== null && m.file !== null;
     m.state = "writing";
     this.changed(m);
-    const x = await this.d.writer.write(m.segments, { startedAt: m.startedAt, notes: m.notes ?? "" }, this.abort.signal);
+    const x = await this.d.writer.write(m.segments, { startedAt: m.startedAt, notes: m.notes ?? "", people: names(m.people ?? ""), words: this.d.words?.() ?? [], kind: m.kind ?? "general", ask: m.ask ?? "" }, this.abort.signal);
+    this.before.delete(m.id); // 새로 쓴 회의록 위에 옛 상태를 되돌리지 않는다
     // 그 사이 사용자가 고친 제목·체크는 지금 값을 따른다
     const before = again ? this.render(m) : null;
     const done = new Set((m.minutes?.todos ?? []).filter((t) => t.done).map((t) => t.text.replace(/\s+/g, "")));
@@ -441,7 +543,8 @@ export class MeetingService {
     const pcm = this.read(m, name, from, to);
     if (pcm.length === 0) throw new Error("녹음 파일을 읽지 못했습니다.");
     const t0 = Date.now();
-    const said = await this.d.transcriber.transcribe(pcm, this.abort.signal, { interim });
+    const hint = hintText([...names(m.people ?? ""), ...(this.d.words?.() ?? [])]);
+    const said = await this.d.transcriber.transcribe(pcm, this.abort.signal, hint ? { interim, hint } : { interim });
     this.lastPassMs = Date.now() - t0;
     return said;
   }
@@ -468,7 +571,7 @@ export class MeetingService {
   }
 
   private render(m: Meeting): string {
-    return renderMinutes(m.minutes as Minutes, { startedAt: m.startedAt, durationMs: m.durationMs, notes: m.notes });
+    return renderMinutes(m.minutes as Minutes, { startedAt: m.startedAt, durationMs: m.durationMs, notes: m.notes, people: names(m.people ?? "") });
   }
   /** 사용자가 앱에서 고친 것을 저장하고, 우리가 쓴 그대로인 회의록 파일에만 반영한다 */
   private edit(m: Meeting, change: (m: Meeting) => void): Meeting {

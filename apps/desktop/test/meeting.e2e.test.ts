@@ -78,6 +78,17 @@ describe("데스크톱 앱: 회의 녹음과 회의록", () => {
     expect(r.edited.md).toContain("- [x] ");
     expect(r.jumped).toBe(true);
     expect(r.copied).toContain("# 환불 출시 회의");
+    // 찾아 바꾸기·한 줄 고치기·되돌리기, 다시 듣기, 회의 유형, 단어장
+    expect(r.replaced.lines).toContain("리그레션 테스트");
+    expect(r.replaced.screen).toContain("리그레션 테스트");
+    expect(r.replaced.md).toContain("리그레션");
+    expect(r.replaced.words).toContain("리그레션 테스트");
+    expect(r.lineEdit).toEqual({ first: "고친 첫 줄", screen: "고친 첫 줄" });
+    expect([r.undone, r.lineUndone, r.playing, r.stopped, r.hint]).toEqual([true, true, true, true, true]);
+    expect([r.remade.state, r.remade.error, r.remade.kind]).toEqual(["done", null, "oneOnOne"]);
+    expect(r.remade.md).toContain("- 참석자: 김민수, 이서연, 박지훈");
+    expect(r.remade.md).not.toContain("리그레션");
+    expect(r.words).toBe("환불 기능, 자주 묻는 질문");
     expect(r.newMeeting.convId).toBe("");
     expect(r.overflow).toBe(0);
     expect(r.opened).toEqual([m.file]);

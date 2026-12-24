@@ -210,6 +210,8 @@ export async function runSelftest(mode: string, c: Ctx): Promise<void> {
       // 긴 회의를 실제 속도로 녹음하며 받아쓰기가 밀리는지, 메모리가 느는지 10초마다 적는다. 처음과 끝 1분만 빼고 창을 최소화한다
       const sec = Number(process.env.DRCO_SELFTEST_SECONDS);
       const click = (sel: string) => c.win.webContents.executeJavaScript(`document.querySelector(${JSON.stringify(sel)}).click()`, true);
+      // 단어장을 채운 채로 잰다(받아쓰기마다 안내 글이 붙는 가장 무거운 쓰임). 대본에 없는 이름이라 받아쓴 글에 나오면 지어낸 것이다
+      c.services.setMeetingWords("온누리페이, 그라파나, 깃랩, 아르고시디, 쿠버네티스, 프로메테우스, 젠킨스, 테라폼, 일래스틱서치, 카프카, 레디스, 오픈텔레메트리, 스노우플레이크, 데이터브릭스, 파이어베이스, 클라우드플레어, 세일즈포스, 컨플루언스, 노션, 피그마, 센트리, 데이터독, 뉴렐릭, 그라들, 웹팩, 넥스트제이에스, 타입스크립트");
       await click("#open-meetings");
       await js("document.getElementById('mt-new-sys').checked = false");
       await click("#mt-new");
@@ -308,6 +310,47 @@ export async function runSelftest(mode: string, c: Ctx): Promise<void> {
       await js("[...document.querySelectorAll('#md-actions button')].find(b => b.textContent === '복사').click()");
       await sleep(300);
       result.copied = c.opened.at(-1) ?? "";
+      // 참석자, 받아쓴 글 고치기(찾아 바꾸기·한 줄·되돌리기), 다시 듣기, 회의 유형을 바꿔 다시 요약, 단어장
+      c.win.webContents.setAudioMuted(true); // 다시 듣기 시험이 사용자의 스피커를 울리지 않게
+      await js("(() => { const t = document.getElementById('md-people'); t.value = '김민수, 이서연, 박지훈'; t.dispatchEvent(new Event('change')); })()");
+      await click("#md-tabs [data-tab=script]");
+      const texts = () => m.segments.map((s) => s.text).join(" | ");
+      const original = texts();
+      await js("(() => { document.getElementById('md-find').value = '회귀 테스트'; document.getElementById('md-repl').value = '리그레션 테스트'; document.getElementById('md-learn').checked = true; document.getElementById('md-replace').click(); })()");
+      await sleep(700);
+      result.replaced = { lines: texts(), md: readFileSync(m.file!, "utf8"), words: c.services.meetingWords(), screen: await js<string>("document.getElementById('md-lines').textContent") };
+      await shot("37-script-replaced.png");
+      await click("#md-undo");
+      await sleep(700);
+      result.undone = texts() === original && !readFileSync(m.file!, "utf8").includes("리그레션") && !c.services.meetingWords().includes("리그레션");
+      await js("(() => { const l = document.querySelector('#md-lines .mline'); l.querySelector('.mtext').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); const i = l.querySelector('.medit'); i.value = '고친 첫 줄'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()");
+      await sleep(700);
+      result.lineEdit = { first: m.segments[0]!.text, screen: await js<string>("document.querySelector('#md-lines .mtext').textContent") };
+      await click("#md-undo");
+      await sleep(700);
+      result.lineUndone = texts() === original;
+      await click("#md-lines .mline .mt0");
+      await sleep(600);
+      result.playing = await js<boolean>("!!document.querySelector('#md-lines .mline.playing')");
+      await shot("38-script-playing.png");
+      await click("#md-lines .mline .mt0");
+      await sleep(200);
+      result.stopped = await js<boolean>("!document.querySelector('#md-lines .mline.playing')");
+      await js("(() => { const s = document.getElementById('md-kind'); s.value = 'oneOnOne'; s.dispatchEvent(new Event('change')); })()");
+      await sleep(500);
+      result.hint = await js<boolean>("!document.getElementById('md-setup-hint').classList.contains('hidden')");
+      await click("#md-tabs [data-tab=summary]");
+      c.services.setMeetingWords("리그레션 테스트"); // 소리가 다른 동의어는 단어장에 있어도 바꿔 쓰면 안 된다
+      await js("[...document.querySelectorAll('#md-actions button')].find(b => b.textContent === '요약 다시 만들기').click()");
+      await sleep(700);
+      await waitFor("!document.querySelector('#md-status .mbusy')", 180_000, "다시 요약");
+      result.remade = { state: m.state, error: m.error, kind: m.kind, md: readFileSync(m.file!, "utf8") };
+      await shot("39-summary-remade.png");
+      await click("#open-meetings");
+      await js("(() => { document.getElementById('mt-words-box').open = true; const w = document.getElementById('mt-words'); w.value = '환불 기능, 자주 묻는 질문'; w.dispatchEvent(new Event('input')); })()");
+      await sleep(1000);
+      result.words = c.services.meetingWords();
+      await shot("40-words.png");
       await click("#open-meetings");
       await waitFor("document.querySelector('#mt-list .mrow .chip.done')", 10_000, "회의록 목록");
       await shot("27-list.png");

@@ -136,6 +136,11 @@
         <div class="head"><h1>회의록</h1><button id="mt-new" class="primary rec" type="button">● 새 회의</button></div>
         <label class="mopt"><input id="mt-new-sys" type="checkbox"><span>컴퓨터 소리도 함께 녹음 (화상회의 상대방 목소리)</span></label>
         <p class="mnote">누르면 바로 녹음합니다. 참석자에게 녹음한다고 먼저 알려 주세요. 녹음과 받아쓰기는 이 PC 안에서 하고, 요약할 때만 받아쓴 글과 메모가 Claude 로 갑니다. 녹음 소리는 7일 뒤 지웁니다.</p>
+        <details id="mt-words-box">
+          <summary>단어장 <span id="mt-words-saved" class="muted"></span></summary>
+          <p class="muted">회사·제품·사람 이름을 쉼표나 줄바꿈으로 적어 두면 받아쓰기와 요약이 이 표기를 따릅니다. 중요한 것부터 적어 주세요. 받아쓰기에는 앞에서 200자쯤까지, 요약에는 전부 씁니다.</p>
+          <textarea id="mt-words" rows="3" aria-label="단어장" placeholder="예: 온누리페이, 헤임달 클러스터, 남궁채린"></textarea>
+        </details>
         <div id="mt-tool"></div>
         <ul id="mt-list"></ul>
       </section>
@@ -145,6 +150,12 @@
         <input id="md-title" type="text" maxlength="60" aria-label="회의 제목">
         <div id="md-meta" class="muted"></div>
         <div id="md-live" class="mlive hidden"><span class="dot"></span><span>녹음 중</span><span id="md-clock" class="mclock"></span><span class="mlevel"><i id="md-level"></i></span><button id="md-stop" class="primary" type="button">■ 끝내고 요약하기</button></div>
+        <div id="md-setup" class="msetup">
+          <label><span>참석자</span><input id="md-people" type="text" maxlength="1000" placeholder="이름을 쉼표로 (예: 김민수, 이서연)"></label>
+          <label><span>회의 유형</span><select id="md-kind"></select></label>
+          <label><span>바라는 점</span><input id="md-ask" type="text" maxlength="500" placeholder="요약에서 특히 볼 것 (선택)"></label>
+          <div id="md-setup-hint" class="mnote hidden">바꾼 설정은 “요약 다시 만들기”를 누르면 요약에 반영됩니다.</div>
+        </div>
         <div id="md-quiet" class="msg-err hidden">소리가 들리지 않습니다. 마이크가 맞는지 확인해 주세요.</div>
         <div id="md-status"></div>
         <div id="md-tabs" class="tabs hidden" role="tablist">
@@ -154,7 +165,14 @@
         </div>
         <div id="md-summary" class="hidden"></div>
         <div id="md-script-wrap">
-          <div class="mlabel">받아쓴 글</div>
+          <div class="mlabel">받아쓴 글 <span id="md-script-hint" class="muted"></span></div>
+          <div id="md-fix" class="row hidden">
+            <input id="md-find" type="text" maxlength="100" placeholder="찾을 말" aria-label="찾을 말">
+            <input id="md-repl" type="text" maxlength="100" placeholder="바꿀 말" aria-label="바꿀 말">
+            <label class="mopt"><input id="md-learn" type="checkbox"><span>바꿀 말을 단어장에도 넣기</span></label>
+            <button id="md-replace" class="ghost" type="button">모두 바꾸기</button>
+            <button id="md-undo" class="ghost hidden" type="button">되돌리기</button>
+          </div>
           <div id="md-lines" class="mlines"></div>
         </div>
         <div id="md-notes-wrap">

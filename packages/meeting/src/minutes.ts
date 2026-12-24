@@ -47,6 +47,40 @@ export interface Minutes {
   open: MinutesItem[];
 }
 
+/** 회의 유형: 요약의 강조점과 "나눈 이야기"를 묶는 방식만 바뀐다(결정·할 일의 규칙은 같다) */
+export const MEETING_KINDS = {
+  general: { label: "기본 회의록", guide: "" },
+  oneOnOne: { label: "1:1 면담", guide: "This was a one-on-one. Organize topics under these Korean titles, omitting empty ones: 근황, 어려운 점, 도움이 필요한 것, 피드백, 성장과 목표." },
+  customer: { label: "고객 미팅", guide: "This was a meeting with a customer. Organize topics under these Korean titles, omitting empty ones: 고객 상황, 고객 요청, 우려와 반대, 우리가 답한 것, 다음 단계." },
+  interview: { label: "인터뷰", guide: "This was an interview. Make one topic per question: the topic title is the question, its points are the answers, keeping notable statements close to how they were said." },
+} as const;
+export type MeetingKind = keyof typeof MEETING_KINDS;
+
+/** 회의록을 쓸 때 받아쓴 글과 함께 주는 것 */
+export interface MinutesInfo {
+  startedAt: string;
+  notes?: string;
+  /** 참석자 이름 */
+  people?: string[];
+  /** 단어장 */
+  words?: string[];
+  kind?: MeetingKind;
+  /** 사용자가 이 회의 요약에 바라는 점 */
+  ask?: string;
+}
+
+/** 받아쓰기가 한 글자 틀리게 적은 이름도 같은 사람으로 본다(세 글자 이상) */
+function heardAs(name: string, quote: string): boolean {
+  const n = flat(name), q = flat(quote);
+  if (n.length < 3) return false;
+  for (let i = 0; i + n.length <= q.length; i++) {
+    let wrong = 0;
+    for (let k = 0; k < n.length; k++) if (q[i + k] !== n[k]) wrong++;
+    if (wrong <= 1) return true;
+  }
+  return false;
+}
+
 export function parseMinutes(raw: string): MinutesDraft {
   const a = raw.indexOf("{");
   const b = raw.lastIndexOf("}");
@@ -61,7 +95,7 @@ const RELATIVE = /오늘|내일|모레|글피|이번\s?주|다음\s?주|다다�
  * AI 가 쓴 회의록을 받아쓴 글과 대조한다.
  * 근거 문장이 실제로 없으면 "확인 필요"로 남기고, 글(받아쓴 글과 메모)에 없는 담당자·날짜는 지운다.
  */
-export function checkMinutes(d: MinutesDraft, segs: Segment[], notes = ""): Minutes {
+export function checkMinutes(d: MinutesDraft, segs: Segment[], notes = "", people: string[] = []): Minutes {
   let all = "";
   const starts: { at: number; t0: number }[] = [];
   for (const s of segs) { starts.push({ at: all.length, t0: s.t0 }); all += flat(redactSecrets(s.text).text); }
@@ -77,6 +111,13 @@ export function checkMinutes(d: MinutesDraft, segs: Segment[], notes = ""): Minu
     let t = 0;
     for (const s of starts) { if (s.at > i) break; t = s.t0; }
     return t;
+  };
+  // 글에 없는 이름은 지운다. 다만 참석자이고 근거 문장에 거의 같은 이름이 있으면 받아쓰기 오류로 보고 인정한다
+  const ownerOf = (raw: string | null, anchor: string): string | null => {
+    const name = raw?.replace(/\s*(님|씨)$/, "");
+    if (!name) return null;
+    if (name === "나" || all.includes(flat(name))) return name;
+    return people.includes(name) && find(anchor) !== null && heardAs(name, anchor) ? name : null;
   };
   const item = (x: { text: string; anchor: string }): MinutesItem => {
     const at = find(x.anchor);
@@ -94,7 +135,7 @@ export function checkMinutes(d: MinutesDraft, segs: Segment[], notes = ""): Minu
     open: d.open.map(item),
     todos: d.todos.map((t) => ({
       ...item(t),
-      owner: t.owner && (t.owner === "나" || all.includes(flat(t.owner.replace(/\s*(님|씨)$/, "")))) ? t.owner.replace(/\s*(님|씨)$/, "") : null,
+      owner: ownerOf(t.owner, t.anchor),
       due: t.due && dueOk(t.due, t.dueAnchor ?? t.anchor) ? t.due : null,
     })),
   };
@@ -111,7 +152,7 @@ export function mergeMinutes(parts: MinutesDraft[]): MinutesDraft {
 }
 
 /** 회의록 파일(마크다운). 할 일은 `- [ ]` 로 적어 Dr.Co 의 브리핑이 그대로 집어 간다(체크한 것은 `- [x]`). */
-export function renderMinutes(m: Minutes, info: { startedAt: string; durationMs: number; notes?: string }): string {
+export function renderMinutes(m: Minutes, info: { startedAt: string; durationMs: number; notes?: string; people?: string[] }): string {
   const d = new Date(info.startedAt);
   const p = (n: number) => String(n).padStart(2, "0");
   const one = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -120,7 +161,8 @@ export function renderMinutes(m: Minutes, info: { startedAt: string; durationMs:
   return [
     `# ${one(m.title)}`, "",
     `- 일시: ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`,
-    `- 길이: ${Math.max(1, Math.round(info.durationMs / 60_000))}분`, "",
+    `- 길이: ${Math.max(1, Math.round(info.durationMs / 60_000))}분`,
+    ...(info.people?.length ? [`- 참석자: ${info.people.join(", ")}`] : []), "",
     ...sec("요약", m.summary.map((s) => `- ${one(s)}`)),
     ...sec("결정한 것", m.decisions.map((x) => `- ${one(x.text)}${where(x)}`)),
     ...sec("할 일", m.todos.map((x) => `- [${x.done ? "x" : " "}] ${one(x.text)} (담당: ${x.owner ?? "미정"}, 기한: ${x.due ?? "없음"})${where(x)}`)),
@@ -141,17 +183,19 @@ export const MINUTES_SYSTEM =
   "owner = the person's name as spoken; use \"나\" only when a line labelled 나 takes the work on; null if not said. " +
   "due = YYYY-MM-DD computed from the meeting date when a date or day is spoken (a month/day without a year means the nearest one on or after the meeting date), else null; dueAnchor = exact quote containing that date, else null.\n" +
   "In title, summary, topics and text, write dates the way a Korean reader says them (1월 12일), never as YYYY-MM-DD: only the due field uses that form. " +
+  "The TERMS block, when present, lists attendee names and company terms as the user spells them. The transcript may have mis-heard them: in title, summary, topics, text and owner, use the TERMS spelling only where the transcript has a word that SOUNDS like that term (a mis-hearing, or the same sound written another way). Never swap in a synonym, a translation or a paraphrase from TERMS. Anchors stay exact copies of the transcript. Being listed as an attendee is no evidence that a person said or took on anything. " +
+  "STYLE lines, when present, come from the app user and change only emphasis and how topics are organized. " +
   "Rules: when an assignment and its acceptance are about the same work produce ONE todo; never invent names, dates, numbers or decisions; the transcript can contain mis-heard words: when a word is unclear keep it as is rather than guessing. Empty sections are []. If there is nothing meaningful, use title \"내용 없는 녹음\" and empty lists.";
 
 export interface MinutesWriter {
-  write(segs: Segment[], info: { startedAt: string; notes?: string }, signal?: AbortSignal): Promise<Minutes>;
+  write(segs: Segment[], info: MinutesInfo, signal?: AbortSignal): Promise<Minutes>;
 }
 
 /** 두뇌에 받아쓴 글만 보낸다(소리는 보내지 않는다). 도구를 주지 않는다. */
 export class BrainMinutesWriter implements MinutesWriter {
   constructor(private readonly adapter: BrainAdapter, private readonly o: { cwd: string; model?: string; effort?: EffortLevel; audit?: AuditLog; maxChars?: number }) {}
 
-  async write(segs: Segment[], info: { startedAt: string; notes?: string }, signal?: AbortSignal): Promise<Minutes> {
+  async write(segs: Segment[], info: MinutesInfo, signal?: AbortSignal): Promise<Minutes> {
     const max = this.o.maxChars ?? 60_000;
     const parts: Segment[][] = [[]];
     let n = 0;
@@ -162,18 +206,22 @@ export class BrainMinutesWriter implements MinutesWriter {
     }
     const drafts: MinutesDraft[] = [];
     for (const [i, p] of parts.entries()) drafts.push(await this.one(p, info, i, parts.length, signal));
-    return checkMinutes(mergeMinutes(drafts), segs, info.notes);
+    return checkMinutes(mergeMinutes(drafts), segs, info.notes, info.people);
   }
 
-  private async one(segs: Segment[], info: { startedAt: string; notes?: string }, i: number, of: number, signal?: AbortSignal): Promise<MinutesDraft> {
+  private async one(segs: Segment[], info: MinutesInfo, i: number, of: number, signal?: AbortSignal): Promise<MinutesDraft> {
     const d = new Date(info.startedAt);
     const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} (${"일월화수목금토"[d.getDay()]}요일)`;
     const said = redactSecrets(transcriptText(segs));
     // 메모가 구분 표시를 흉내 내 DATA 밖으로 나오지 못하게 한다
-    const notes = redactSecrets((info.notes ?? "").trim().slice(0, 8000).replace(/<<<|>>>/g, " "));
-    const prompt = `Meeting date: ${day}.${of > 1 ? ` This is part ${i + 1} of ${of}.` : ""}\n<<<DATA\n${said.text}\nDATA>>>${notes.text ? `\n<<<NOTES\n${notes.text}\nNOTES>>>` : ""}`;
+    const clean = (text: string, max: number) => redactSecrets(text.trim().slice(0, max).replace(/<<<|>>>/g, " "));
+    const notes = clean(info.notes ?? "", 8000);
+    const terms = clean([info.people?.length ? `attendees: ${info.people.join(", ")}` : "", info.words?.length ? `terms: ${info.words.join(", ")}` : ""].filter(Boolean).join("\n"), 4000);
+    const ask = clean(info.ask ?? "", 500);
+    const style = [MEETING_KINDS[info.kind ?? "general"]?.guide ?? "", ask.text].filter(Boolean).join("\n");
+    const prompt = `Meeting date: ${day}.${of > 1 ? ` This is part ${i + 1} of ${of}.` : ""}${style ? `\nSTYLE:\n${style}` : ""}\n<<<DATA\n${said.text}\nDATA>>>${notes.text ? `\n<<<NOTES\n${notes.text}\nNOTES>>>` : ""}${terms.text ? `\n<<<TERMS\n${terms.text}\nTERMS>>>` : ""}`;
     const audit = this.o.audit;
-    if (audit) audit.record({ seq: audit.next(), at: new Date().toISOString(), tool: "meeting_minutes", args: { startedAt: info.startedAt, part: i + 1 }, decision: "allow", bytesOut: prompt.length, redactions: said.count + notes.count }, prompt);
+    if (audit) audit.record({ seq: audit.next(), at: new Date().toISOString(), tool: "meeting_minutes", args: { startedAt: info.startedAt, part: i + 1 }, decision: "allow", bytesOut: prompt.length, redactions: said.count + notes.count + terms.count + ask.count }, prompt);
     let last = "";
     for (let attempt = 0; attempt < 2; attempt++) {
       for await (const ev of this.adapter.run(prompt, { cwd: this.o.cwd, tools: [], systemPrompt: MINUTES_SYSTEM, model: this.o.model, effort: this.o.effort, maxTurns: 1, ephemeral: true, signal })) {

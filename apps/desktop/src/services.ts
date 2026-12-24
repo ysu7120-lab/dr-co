@@ -13,7 +13,7 @@ import { applyPacks, lensOf, loadPacks, loginGuidance, personaPrompt, recommend,
 import { DelegationRunner, createWriteSystem, createWriteTools, type WriteSystem } from "@drco/writeops";
 import { DbAnalyzer, DbRegistry, createDbTools, detectCandidates, type DbCandidate } from "@drco/dbconn";
 import { BrainDoneVerifier, BrainExtractor, type DoneVerifier, type Extractor } from "@drco/workmodel";
-import { BrainMinutesWriter, GpuTranscriber, MeetingService, WHISPER_FILES, WhisperCli, createMeetingTools, whisperPaths, whisperReady, type Meeting, type Transcriber, type WhisperPaths } from "@drco/meeting";
+import { BrainMinutesWriter, GpuTranscriber, MeetingService, WHISPER_FILES, WhisperCli, createMeetingTools, names, whisperPaths, whisperReady, type Meeting, type Transcriber, type WhisperPaths } from "@drco/meeting";
 import { AuditLog, GrantStore, defaultPlaces, discoverWorkFolders, listFixedDrives, localDate, type DiscoverPlace, type WorkFolder } from "@drco/workspace";
 
 export interface ServiceOptions {
@@ -122,6 +122,7 @@ export class Services {
       dir: join(dir, "meetings"), outDir: opts.meeting?.outDir ?? join(dir, "minutes"),
       transcriber: opts.meeting?.transcriber ?? this.gpu ?? cpu,
       writer: new BrainMinutesWriter(this.adapter, { cwd: home, model: "sonnet", effort: "medium", audit: this.audit }),
+      words: () => names(this.meetingWords()),
       onChange: (m) => this.onMeeting?.(m),
       onDone: (m) => this.meetingDone(m),
     });
@@ -199,6 +200,22 @@ export class Services {
     if (!g) return null;
     const rel = relative(g.path, file).split(sep).join("/");
     return { grantId: g.id, rel, shown: `${g.name}/${rel}` };
+  }
+
+  /** 단어장: 사용자가 적은 그대로 */
+  meetingWords(): string { return this.store.getSetting("meetingWords") ?? ""; }
+  setMeetingWords(text: string): void { this.store.setSetting("meetingWords", text.slice(0, 5000)); }
+  /** 받아쓴 글을 고치며 바로잡은 말을 다음 회의부터 쓰게 단어장 앞에 넣는다 */
+  learnWord(word: string): boolean {
+    const w = names(word)[0];
+    if (!w || w.length > 20 || w.split(" ").length > 3 || names(this.meetingWords()).includes(w)) return false;
+    this.setMeetingWords([w, this.meetingWords().trim()].filter(Boolean).join(", "));
+    return true;
+  }
+
+  forgetWord(word: string): void {
+    const all = names(this.meetingWords());
+    if (all.includes(word)) this.setMeetingWords(all.filter((x) => x !== word).join(", "));
   }
 
   /** 회의를 시작할 것 같을 때 받아쓰기를 미리 켜 둔다(처음 켤 때 몇 초 걸린다) */

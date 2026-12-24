@@ -34,7 +34,7 @@ export class GpuTranscriber implements Transcriber {
     return (this.cur ??= this.start()).ready;
   }
 
-  async transcribe(pcm: Buffer, signal?: AbortSignal): Promise<SpokenText[]> {
+  async transcribe(pcm: Buffer, signal?: AbortSignal, opts?: { interim?: boolean; hint?: string }): Promise<SpokenText[]> {
     let timer: NodeJS.Timeout | undefined;
     const soon = await Promise.race([this.prepare(), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), this.o.waitMs ?? WAIT_MS); })]);
     clearTimeout(timer);
@@ -43,13 +43,13 @@ export class GpuTranscriber implements Transcriber {
       const r = this.cur;
       if (r) {
         try {
-          const said = await this.ask(r, pcm, signal);
+          const said = await this.ask(r, pcm, signal, opts?.hint);
           this.crashes = 0;
           return cleanSpoken(said);
         } catch (e) { if (signal?.aborted) throw e; }
       }
     }
-    return this.o.fallback.transcribe(pcm, signal);
+    return this.o.fallback.transcribe(pcm, signal, opts);
   }
 
   close(): void {
@@ -97,14 +97,14 @@ export class GpuTranscriber implements Transcriber {
     };
     return run;
   }
-  private ask(r: Running, pcm: Buffer, signal?: AbortSignal): Promise<SpokenText[]> {
+  private ask(r: Running, pcm: Buffer, signal?: AbortSignal, hint?: string): Promise<SpokenText[]> {
     const id = ++this.n;
     return new Promise<SpokenText[]>((ok, no) => {
       const abort = () => { r.waiting.delete(id); no(new Error("그만두었다")); };
       const end = () => signal?.removeEventListener("abort", abort);
       signal?.addEventListener("abort", abort, { once: true });
       r.waiting.set(id, { ok: (s) => { end(); ok(s); }, no: (e) => { end(); no(e); } });
-      r.child.send({ id, pcm: new Uint8Array(pcm) }, (e) => { if (e) { r.waiting.delete(id); end(); no(e); } });
+      r.child.send({ id, pcm: new Uint8Array(pcm), hint }, (e) => { if (e) { r.waiting.delete(id); end(); no(e); } });
     });
   }
   /** 한동안 쓰지 않으면 꺼서 그래픽 메모리를 돌려준다 */

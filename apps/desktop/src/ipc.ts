@@ -24,6 +24,7 @@ export interface AppState {
 }
 export interface MeetingLine {
   t0: number;
+  t1: number;
   me: boolean;
   text: string;
 }
@@ -50,6 +51,16 @@ export interface MeetingView {
   /** 회의록 파일을 그대로 두었거나 새로 만든 까닭 */
   fileNote: string | null;
   hasFile: boolean;
+  /** 참석자(쉼표로 적은 그대로), 회의 유형, 요약에 바라는 점 */
+  people: string;
+  kind: string;
+  ask: string;
+  /** 받아쓴 글을 고칠 때마다 오른다 */
+  rev: number;
+  editable: boolean;
+  canUndo: boolean;
+  /** 녹음 소리가 남아 있어 다시 들을 수 있다 */
+  hasAudio: boolean;
 }
 export interface MeetingListItem {
   id: string;
@@ -228,6 +239,14 @@ export interface DrcoApi {
   meetingActive(): Promise<string | null>;
   meetingList(): Promise<MeetingListItem[]>;
   meetingNotes(id: string, notes: string): Promise<void>;
+  meetingSettings(): Promise<{ words: string; kinds: { id: string; label: string }[] }>;
+  meetingWords(text: string): Promise<void>;
+  meetingPeople(id: string, people: string): Promise<void>;
+  meetingStyle(id: string, kind: string, ask: string): Promise<void>;
+  meetingEdit(id: string, t0: number, me: boolean, was: string, text: string): Promise<boolean>;
+  meetingReplace(id: string, find: string, to: string, learn: boolean): Promise<{ lines: number; minutes: number; learned: boolean }>;
+  meetingUndo(id: string): Promise<boolean>;
+  meetingAudio(id: string, t0: number, t1: number, me: boolean): Promise<Uint8Array | null>;
   meetingTitle(id: string, title: string): Promise<void>;
   meetingTodo(id: string, index: number, done: boolean): Promise<void>;
   meetingRegenerate(id: string): Promise<void>;

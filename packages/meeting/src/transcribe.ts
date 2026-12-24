@@ -14,8 +14,30 @@ export interface SpokenText {
 
 /** PCM 을 글로 바꾸는 쪽. 제품에서는 이 PC 안의 whisper.cpp, 시험에서는 가짜가 들어온다. */
 export interface Transcriber {
-  /** interim: 곧 바뀔 임시 글(지금은 확정할 때와 같은 방법으로 받아써서, 말이 더 없으면 그대로 확정에 쓴다) */
-  transcribe(pcm: Buffer, signal?: AbortSignal, opts?: { interim?: boolean }): Promise<SpokenText[]>;
+  /**
+   * interim: 곧 바뀔 임시 글(지금은 확정할 때와 같은 방법으로 받아써서, 말이 더 없으면 그대로 확정에 쓴다)
+   * hint: 참석자 이름과 단어장(hintText 로 만든 글). 모델이 고유명사를 그 표기로 적게 한다
+   */
+  transcribe(pcm: Buffer, signal?: AbortSignal, opts?: { interim?: boolean; hint?: string }): Promise<SpokenText[]>;
+}
+
+/** 쉼표·줄바꿈으로 적은 이름과 용어를 낱개로 */
+export function names(text: string): string[] {
+  return [...new Set(text.split(/[,\n;]+/).map((x) => x.replace(/[<>\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim()).filter((x) => x && x.length <= 40))];
+}
+
+/** 모델은 안내 글의 뒤쪽 200여 토큰만 읽는다. 재 보니 400자를 넘으면 앞의 낱말이 버려졌다 */
+const HINT_CHARS = 220;
+/** 앞에 있을수록 중요하다. 넘치면 뒤의 것을 빼고, 중요한 것이 잘리지 않게 끝에 둔다 */
+export function hintText(terms: string[]): string {
+  const picked: string[] = [];
+  let n = 0;
+  for (const t of new Set(terms)) {
+    if (n + t.length + 2 > HINT_CHARS) continue;
+    picked.push(t);
+    n += t.length + 2;
+  }
+  return picked.length ? `회의 용어: ${picked.reverse().join(", ")}.` : "";
 }
 
 /**
@@ -70,7 +92,7 @@ export class WhisperCli implements Transcriber {
   /** model 과 vad 는 같은 폴더에 있어야 한다 */
   constructor(private readonly o: { exe: () => string; model: () => string; vad: () => string; language?: string; threads?: number }) {}
 
-  async transcribe(pcm: Buffer, signal?: AbortSignal): Promise<SpokenText[]> {
+  async transcribe(pcm: Buffer, signal?: AbortSignal, opts?: { interim?: boolean; hint?: string }): Promise<SpokenText[]> {
     // whisper-cli 는 인자에 한글 경로가 있으면 죽는다(사용자 이름이 한글인 PC). 도구 폴더에서 돌리고 영문 상대 경로만 넘긴다.
     const cwd = dirname(this.o.model());
     const name = `drco-meeting-${randomUUID()}`;
@@ -80,6 +102,7 @@ export class WhisperCli implements Transcriber {
       writeFileSync(wav, Buffer.concat([wavHeader(pcm.length), pcm]));
       const threads = this.o.threads ?? Math.max(2, Math.min(8, Math.floor(cpus().length / 2)));
       const args = ["-m", basename(this.o.model()), "-l", this.o.language ?? "ko", "-t", String(threads), "-f", `${name}.wav`, "--vad", "-vm", basename(this.o.vad()), "-oj", "-of", name, "-np"];
+      if (opts?.hint) args.push("--prompt", opts.hint); // 인자의 한글 글은 괜찮다(깨지는 것은 한글 "경로")
       const ac = audioContext(pcm.length);
       if (ac) args.push("-ac", String(ac));
       await new Promise<void>((resolve, reject) => {

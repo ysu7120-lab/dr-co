@@ -177,6 +177,25 @@ ul.list li.pl.found button { flex: none; }
 .mlevel i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
 .mopt { display: flex; align-items: center; gap: 8px; margin: 10px 0 6px; cursor: pointer; }
 .mnote { font-size: var(--fs-s); color: var(--warn); margin: 6px 0; }
+/* 단어장, 회의 설정, 받아쓴 글 고치기 */
+#mt-words-box { margin: 8px 0 14px; }
+#mt-words-box summary { cursor: pointer; font-weight: 600; }
+#mt-words { display: block; width: 100%; resize: vertical; margin-top: 6px; line-height: 1.6; }
+/* 녹음 중에 받아쓴 글이 밀려나지 않게 두 줄로 */
+.msetup { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0 0 12px; }
+.msetup label { display: flex; align-items: center; gap: 10px; }
+.msetup label:first-child, .msetup .mnote { flex: 1 1 100%; margin: 0; }
+.msetup label:last-of-type { flex: 1 1 260px; }
+.msetup label > span { flex: none; width: 64px; color: var(--muted); font-size: var(--fs-s); }
+.msetup input { flex: 1; min-width: 0; }
+#md-fix { margin: 6px 0; }
+#md-fix input[type=text] { width: 150px; }
+#md-fix .mopt { margin: 0; }
+#md-lines.playable .mt0 { color: var(--accent-text); cursor: pointer; }
+#md-lines.playable .mt0::before { content: "▶ "; font-size: 9px; }
+#md-lines .mline.playing { background: var(--accent-soft); }
+#md-lines.editable .mline:hover { background: var(--hover); }
+#md-lines .medit { flex: 1; min-width: 0; font: inherit; line-height: 1.65; }
 .panel { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin: 14px 0; }
 
 /* 받아쓴 글 */

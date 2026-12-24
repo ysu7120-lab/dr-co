@@ -12,6 +12,8 @@
   let starting = false;
   let page = null; // 상세 화면에 띄운 회의 { id, tab, saved(저장한 메모), lines, had }
   let saveTimer = 0;
+  let wordsTimer = 0;
+  let sound = null; // 다시 듣는 중 { ctx, line }
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   const btn = (text, cls, fn) => { const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", fn); return b; };
@@ -56,10 +58,13 @@
       const fresh = !e;
       if (fresh) {
         e = el("div", temp ? "mline partial" : "mline");
+        if (box.id === "md-lines") e.tabIndex = 0;
         e.dataset.k = k;
         e.append(el("span", "mt0", clock(s.t0)), el("span", "mtext"));
       }
       old.delete(k);
+      e.dataset.t1 = String(s.t1);
+      e.dataset.me = s.me ? "1" : "0";
       if (two && !e.querySelector("b")) e.insertBefore(el("b", s.me ? "me" : "them", s.me ? "나" : "상대방"), e.lastChild);
       if (box.children[i] !== e) box.insertBefore(e, box.children[i] ?? null);
       const span = e.lastChild;
@@ -295,8 +300,16 @@
       if (focused === m.id) b.focus();
     }
   });
+  function saveWords() {
+    clearTimeout(wordsTimer);
+    wordsTimer = 0;
+    return api.meetingWords($("mt-words").value).then(() => { $("mt-words-saved").textContent = "저장됨"; }, (e) => toast("단어장을 저장하지 못했습니다: " + errText(e)));
+  }
   async function showMeetings() {
+    hush();
     showPage("meetings");
+    $("mt-words-saved").textContent = "";
+    if (!wordsTimer) $("mt-words").value = (await api.meetingSettings()).words;
     $("mt-tool").textContent = "";
     $("mt-new-sys").checked = useSys();
     void api.meetingPrepare();
@@ -321,12 +334,105 @@
       () => { if (page === p) $("md-saved").textContent = "저장됨"; },
       (e) => { p.saved = null; toast("메모를 저장하지 못했습니다: " + errText(e)); });
   }
+  // ── 다시 듣기와 고치기 ──
+  function hush() {
+    if (!sound) return;
+    sound.line.classList.remove("playing");
+    void sound.ctx.close();
+    sound = null;
+  }
+  async function play(line) {
+    const again = sound?.line === line;
+    hush();
+    if (again || !page) return;
+    if (rec) { toast("녹음 중에는 다시 들을 수 없습니다. 들려 드린 소리가 회의에 섞입니다."); return; }
+    const t0 = Number(line.dataset.k.split("-")[0]);
+    const bytes = await api.meetingAudio(page.id, t0, Number(line.dataset.t1), line.dataset.me === "1");
+    if (!bytes) { toast("녹음 소리가 남아 있지 않습니다."); return; }
+    hush();
+    const pcm = new Int16Array(bytes.slice().buffer);
+    const ctx = new AudioContext();
+    const buf = ctx.createBuffer(1, pcm.length, 16000);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    sound = { ctx, line, seconds: buf.duration };
+    src.onended = () => { if (sound?.ctx === ctx) hush(); };
+    line.classList.add("playing");
+    src.start();
+  }
+  /** 고친 글이 화면에 다시 그려지게 한다 */
+  async function redraw() {
+    const v = page && (await api.meetingGet(page.id));
+    if (v) { views.set(v.id, v); await drawMeeting(v); }
+  }
+  function edit(line) {
+    const span = line.querySelector(".mtext");
+    if (!page || !span || line.querySelector(".medit")) return;
+    const was = span.dataset.text;
+    const t0 = Number(line.dataset.k.split("-")[0]);
+    const me = line.dataset.me === "1";
+    const id = page.id;
+    const input = el("input", "medit");
+    input.type = "text";
+    input.value = was;
+    input.setAttribute("aria-label", "받아쓴 글 고치기 (비우면 줄을 지웁니다)");
+    let closed = false;
+    const close = async (save) => {
+      if (closed) return;
+      closed = true;
+      const text = input.value;
+      input.remove();
+      span.classList.remove("hidden");
+      if (save && text !== was) { try { await api.meetingEdit(id, t0, me, was, text); } catch (e) { toast(errText(e)); } await redraw(); }
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return; // 한글을 조합하는 중의 Enter 는 글자를 마치는 것이다
+      if (e.key === "Enter") { e.preventDefault(); void close(true); }
+      else if (e.key === "Escape") void close(false);
+    });
+    input.addEventListener("blur", () => void close(true));
+    span.classList.add("hidden");
+    line.insertBefore(input, span);
+    input.focus();
+  }
+  async function replaceAll() {
+    const find = $("md-find").value.trim();
+    const to = $("md-repl").value.trim();
+    if (!page || !find) { $("md-find").focus(); return; }
+    try {
+      const n = await api.meetingReplace(page.id, find, to, $("md-learn").checked);
+      toast(n.lines + n.minutes ? `받아쓴 글 ${n.lines}곳, 회의록 ${n.minutes}곳을 바꿨습니다.${n.learned ? ` “${to}”을(를) 단어장에 넣었습니다.` : ""}` : `“${find}”을(를) 찾지 못했습니다.`);
+    } catch (e) { toast(errText(e)); }
+    await redraw();
+  }
+  async function undo() {
+    if (!page) return;
+    await api.meetingUndo(page.id);
+    await redraw();
+  }
+  /** 참석자·유형은 요약이 이미 있으면 "다시 만들기"를 눌러야 반영된다고 알려 준다 */
+  async function setup(save) {
+    if (!page) return;
+    try { await save(page.id); } catch (e) { toast(errText(e)); return; }
+    if (views.get(page.id)?.minutes) $("md-setup-hint").classList.remove("hidden");
+  }
+
   async function openMeeting(id) {
     await flushNotes();
-    const v = await api.meetingGet(id);
+    hush();
+    const [v, settings] = await Promise.all([api.meetingGet(id), api.meetingSettings()]);
     if (!v) { toast("회의를 찾을 수 없습니다."); return; }
     views.set(id, v);
-    page = { id, tab: "summary", saved: v.notes, lines: null, had: false };
+    page = { id, tab: "summary", saved: v.notes, lines: null, had: false, rev: v.rev };
+    $("md-kind").textContent = "";
+    for (const k of settings.kinds) { const o = el("option", "", k.label); o.value = k.id; $("md-kind").append(o); }
+    for (const [field, value] of [["md-people", v.people], ["md-kind", v.kind], ["md-ask", v.ask]]) $(field).value = value;
+    $("md-setup-hint").classList.add("hidden");
+    $("md-find").value = "";
+    $("md-repl").value = "";
     showPage("meeting");
     $("md-title").value = v.title;
     $("md-notes").value = v.notes;
@@ -413,6 +519,14 @@
     const p = page;
     if (!p || p.id !== v.id) return;
     if (document.activeElement !== $("md-title")) $("md-title").value = v.title;
+    for (const [field, value] of [["md-people", v.people], ["md-kind", v.kind], ["md-ask", v.ask]]) if (document.activeElement !== $(field)) $(field).value = value;
+    if (v.state === "writing") $("md-setup-hint").classList.add("hidden");
+    if (p.rev !== v.rev) { p.rev = v.rev; p.lines = null; delete $("md-lines").dataset.drawn; } // 고친 글은 타자 치듯 다시 보여 주지 않는다
+    $("md-fix").classList.toggle("hidden", !v.editable);
+    $("md-undo").classList.toggle("hidden", !v.canUndo);
+    $("md-lines").classList.toggle("playable", v.hasAudio);
+    $("md-lines").classList.toggle("editable", v.editable);
+    $("md-script-hint").textContent = [v.hasAudio ? "시각을 누르면 그 부분을 들려 드립니다." : "", v.editable ? "글을 두 번 누르면 고칠 수 있습니다." : ""].filter(Boolean).join(" ");
     $("md-meta").textContent = `${when(v.startedAt)} · ${clock(v.durationMs)}`;
     const recording = v.state === "recording";
     $("md-live").classList.toggle("hidden", !(recording && rec && rec.id === v.id));
@@ -457,7 +571,7 @@
   window.meetingIntent = (text) => text.length <= 25 && !/[?？]/.test(text) && /^회의(를|\s)?\s*(녹음|기록|시작)/.test(text);
   window.openMeetingStart = openStart;
   window.renderMeetingList = renderList;
-  window.leaveMeeting = () => { void flushNotes(); page = null; };
+  window.leaveMeeting = () => { void flushNotes(); hush(); page = null; };
 
   api.onMeeting((v) => {
     views.set(v.id, v);
@@ -472,6 +586,28 @@
   $("mt-new").addEventListener("click", newMeeting);
   $("mt-new-sys").addEventListener("change", () => keepSys($("mt-new-sys").checked));
   $("md-stop").addEventListener("click", end);
+  $("mt-words").addEventListener("input", () => { $("mt-words-saved").textContent = ""; clearTimeout(wordsTimer); wordsTimer = setTimeout(saveWords, 600); });
+  $("mt-words").addEventListener("blur", () => { if (wordsTimer) void saveWords(); });
+  $("md-people").addEventListener("change", () => void setup((id) => api.meetingPeople(id, $("md-people").value)));
+  for (const f of ["md-kind", "md-ask"]) $(f).addEventListener("change", () => void setup((id) => api.meetingStyle(id, $("md-kind").value, $("md-ask").value)));
+  $("md-replace").addEventListener("click", replaceAll);
+  $("md-undo").addEventListener("click", undo);
+  for (const f of ["md-find", "md-repl"]) $(f).addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) void replaceAll(); });
+  $("md-lines").addEventListener("click", (e) => {
+    const at = e.target.closest(".mt0");
+    if (at && $("md-lines").classList.contains("playable")) void play(at.parentElement);
+  });
+  $("md-lines").addEventListener("dblclick", (e) => {
+    const line = e.target.closest(".mline");
+    if (line && !e.target.closest(".mt0") && $("md-lines").classList.contains("editable")) edit(line);
+  });
+  // 키보드: 줄에 초점을 두고 Enter 로 고치고, 스페이스로 듣는다
+  $("md-lines").addEventListener("keydown", (e) => {
+    const line = e.target.classList.contains("mline") ? e.target : null;
+    if (!line) return;
+    if (e.key === "Enter" && $("md-lines").classList.contains("editable")) { e.preventDefault(); edit(line); }
+    else if (e.key === " " && $("md-lines").classList.contains("playable")) { e.preventDefault(); void play(line); }
+  });
   $("md-title").addEventListener("change", () => { if (page) void api.meetingTitle(page.id, $("md-title").value); });
   $("md-title").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) $("md-title").blur(); });
   $("md-notes").addEventListener("input", () => { $("md-saved").textContent = ""; clearTimeout(saveTimer); saveTimer = setTimeout(flushNotes, 600); });

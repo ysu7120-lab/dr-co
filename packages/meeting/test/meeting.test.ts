@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AuditLog } from "@drco/workspace";
-import { BYTES_PER_SEC, MeetingService, GpuTranscriber, audioContext, checkMinutes, createMeetingTools, cutPoint, isHallucination, parseMinutes, parseWhisperJson, renderMinutes, transcriptText, wavHeader, type MinutesDraft, type MinutesWriter, type Segment, type SpokenText, type Transcriber } from "../src/index.js";
+import { BYTES_PER_SEC, BrainMinutesWriter, MeetingService, GpuTranscriber, audioContext, hintText, names, checkMinutes, createMeetingTools, cutPoint, isHallucination, parseMinutes, parseWhisperJson, renderMinutes, transcriptText, wavHeader, type MinutesDraft, type MinutesWriter, type Segment, type SpokenText, type Transcriber } from "../src/index.js";
 import { cleanSegments } from "../src/service.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "drco-meet-"));
@@ -26,10 +26,10 @@ class FakeEar implements Transcriber {
   }
 }
 const okWriter: MinutesWriter = { write: async (s) => checkMinutes(draft({ decisions: [{ text: "결정", anchor: s[0]!.text + "xx" }] }), s) };
-const make = (o: { ear?: Transcriber; writer?: MinutesWriter; dir?: string; out?: string; now?: () => number; onDone?: () => void; live?: { interimSeconds?: number } } = {}) => {
+const make = (o: { ear?: Transcriber; writer?: MinutesWriter; dir?: string; out?: string; now?: () => number; onDone?: () => void; live?: { interimSeconds?: number }; words?: () => string[] } = {}) => {
   const dir = o.dir ?? tmp();
   const out = o.out ?? tmp();
-  return { dir, out, s: new MeetingService({ dir, outDir: out, transcriber: o.ear ?? new FakeEar(), writer: o.writer ?? okWriter, now: o.now, onDone: o.onDone, live: o.live }) };
+  return { dir, out, s: new MeetingService({ dir, outDir: out, transcriber: o.ear ?? new FakeEar(), writer: o.writer ?? okWriter, now: o.now, onDone: o.onDone, live: o.live, words: o.words }) };
 };
 
 describe("회의 녹음 → 받아쓰기 → 회의록", () => {
@@ -372,9 +372,10 @@ describe("대화에서 쓰는 도구와 내려받기", () => {
     const dies = make('process.send({ ready: true, device: "시험", passMs: 1 }); process.on("message", () => process.exit(1));');
     expect(await dies.g.prepare()).toBe(true);
     expect((await dies.g.transcribe(tone(1)))[0]!.text).toBe("말 1");
-    const good = make('process.send({ ready: true, device: "시험", passMs: 1 }); process.on("message", (m) => process.send({ id: m.id, said: [{ t0: 0, t1: 900, text: ` 길이 ${m.pcm.byteLength} ` }, { t0: 900, t1: 1000, text: "시청해주셔서 감사합니다." }] }));');
+    const good = make('process.send({ ready: true, device: "시험", passMs: 1 }); process.on("message", (m) => process.send({ id: m.id, said: [{ t0: 0, t1: 900, text: ` 길이 ${m.pcm.byteLength}${m.hint ?? ""} ` }, { t0: 900, t1: 1000, text: "시청해주셔서 감사합니다." }] }));');
     expect(await good.g.transcribe(tone(1))).toEqual([{ t0: 0, t1: 900, text: `길이 ${BYTES_PER_SEC}` }]);
     expect([good.g.device, good.cpu.calls.length]).toEqual(["시험", 0]);
+    expect((await good.g.transcribe(tone(1), undefined, { hint: " 단어장" }))[0]!.text).toBe(`길이 ${BYTES_PER_SEC} 단어장`);
     // 준비가 오래 걸리면 그동안은 CPU 로, 준비되면 GPU 로 받아쓴다
     const late = make('setTimeout(() => process.send({ ready: true, device: "시험", passMs: 1 }), 2500); process.on("message", (m) => process.send({ id: m.id, said: [{ t0: 0, t1: 900, text: "늦은 GPU" }] }));');
     expect((await late.g.transcribe(tone(1)))[0]!.text).toBe("말 1");
@@ -383,3 +384,99 @@ describe("대화에서 쓰는 도구와 내려받기", () => {
     for (const x of [none, dies, good, late]) x.g.close();
   });
 });
+
+describe("단어장, 회의 유형, 고치기, 다시 듣기", () => {
+  it("단어장과 참석자를 받아쓰기에 알려 준다. 길면 뒤의 것을 빼고, 중요한 것을 끝에 둔다", async () => {
+    expect(names("김민수, 이서연\n온누리페이,, 김민수")).toEqual(["김민수", "이서연", "온누리페이"]);
+    expect(hintText([])).toBe("");
+    expect(hintText(["참석자", "용어"])).toBe("회의 용어: 용어, 참석자.");
+    const long = hintText(Array.from({ length: 100 }, (_, i) => `용어번호${i}`));
+    expect(long.length).toBeLessThan(240);
+    expect(long.endsWith("용어번호1, 용어번호0.")).toBe(true);
+    const heard: (string | undefined)[] = [];
+    const ear: Transcriber = { transcribe: async (_p, _s, o) => { heard.push(o?.hint); return [{ t0: 0, t1: 900, text: "말" }]; } };
+    const { s } = make({ ear, words: () => ["온누리페이"] });
+    const m = s.start("");
+    s.setPeople(m.id, "김민수");
+    s.append(m.id, "mic", tone(2));
+    s.stop(m.id);
+    await s.settled(m.id);
+    expect(heard[0]).toBe("회의 용어: 온누리페이, 김민수.");
+  });
+
+  const writer: MinutesWriter = { write: async (x) => checkMinutes(draft({ title: "온우리페이 정산", summary: ["온우리페이 (A+) 정산"], decisions: [{ text: "온우리페이를 쓴다", anchor: x[0]!.text }] }), x) };
+  const ready = async () => {
+    const ear: Transcriber = { transcribe: async () => [{ t0: 0, t1: 900, text: "온우리페이 (A+) 로 정산합니다" }] };
+    const x = make({ ear, writer });
+    const m = x.s.start("");
+    x.s.append(m.id, "mic", tone(2));
+    expect(x.s.replaceText(m.id, "온우리", "온누리")).toEqual({ lines: 0, minutes: 0 }); // 녹음 중에는 고치지 않는다
+    x.s.stop(m.id);
+    await x.s.settled(m.id);
+    return { ...x, m };
+  };
+
+  it("찾아 바꾸기는 받아쓴 글과 회의록과 파일을 함께 고치고, 한 번 되돌린다", async () => {
+    const { s, m } = await ready();
+    expect(s.replaceText(m.id, "없는 말", "x")).toEqual({ lines: 0, minutes: 0 });
+    expect(s.canUndo(m)).toBe(false);
+    expect(s.replaceText(m.id, "(a+)", "$& 등급")).toEqual({ lines: 1, minutes: 2 }); // 기호는 글자 그대로, 대소문자는 가리지 않는다
+    expect(m.segments[0]!.text).toBe("온우리페이 $& 등급 로 정산합니다");
+    s.undo(m.id);
+    const n = s.replaceText(m.id, "온우리페이", "온누리페이");
+    expect([n.lines, n.minutes > 2]).toEqual([1, true]);
+    expect([m.title, m.segments[0]!.text]).toEqual(["온누리페이 정산", "온누리페이 (A+) 로 정산합니다"]);
+    expect(readFileSync(m.file!, "utf8")).toContain("# 온누리페이 정산");
+    expect(readFileSync(m.file!, "utf8")).not.toContain("온우리");
+    expect(s.undo(m.id)).toBe(true);
+    expect(m.segments[0]!.text).toBe("온우리페이 (A+) 로 정산합니다");
+    expect(readFileSync(m.file!, "utf8")).toContain("# 온우리페이 정산");
+    expect(s.undo(m.id)).toBe(false);
+  });
+
+  it("한 줄 고치기: 비우면 지우고, 그 사이 바뀐 줄은 건드리지 않는다. 지운 회의는 고칠 수 없다", async () => {
+    const { s, m } = await ready();
+    const { t0, text } = m.segments[0]!;
+    expect(s.editLine(m.id, t0, "mic", "다른 글", "x")).toBe(false);
+    expect(s.editLine(m.id, t0, "mic", text, "  고친   글 ")).toBe(true);
+    expect([m.segments[0]!.text, m.rev]).toEqual(["고친 글", 1]);
+    expect(s.editLine(m.id, t0, "mic", "고친 글", "")).toBe(true);
+    expect(m.segments).toEqual([]);
+    s.undo(m.id);
+    expect(m.segments).toHaveLength(1);
+    s.erase(m.id);
+    expect([s.editable(m), s.canUndo(m), s.audio(m.id, "mic", 0, 900)]).toEqual([false, false, null]);
+  });
+
+  it("다시 듣기: 그 줄의 녹음만 앞뒤로 조금 더해 준다. 녹음 중에는 주지 않는다", async () => {
+    let now = Date.parse("2027-01-04T10:00:00Z");
+    const { s } = make({ now: () => now });
+    const m = s.start("");
+    now += 3000;
+    s.append(m.id, "sys", tone(1)); // 첫 소리가 2초 뒤에 들어온 트랙
+    s.append(m.id, "sys", tone(9));
+    expect(s.audio(m.id, "sys", 4000, 5000)).toBeNull();
+    s.stop(m.id);
+    await s.settled(m.id);
+    expect(s.audio(m.id, "sys", 4000, 5000)!.length).toBe(1.8 * BYTES_PER_SEC);
+    expect(s.audio(m.id, "sys", 0, 1000)).toBeNull();
+    expect(s.audio(m.id, "mic", 4000, 5000)).toBeNull();
+  });
+
+  it("요약에는 참석자·단어장·회의 유형을 함께 주고, 참석자 이름이 한 글자 틀리게 받아써졌으면 인정한다", async () => {
+    const said = [seg(0, "김민서 님이 회귀 테스트를 1월 7일까지 끝내주세요")];
+    const item = todo({ anchor: said[0]!.text, owner: "김민수" });
+    expect(checkMinutes(draft({ todos: [item] }), said).todos[0]!.owner).toBeNull();
+    expect(checkMinutes(draft({ todos: [item] }), said, "", ["김민수"]).todos[0]!.owner).toBe("김민수");
+    expect(checkMinutes(draft({ todos: [{ ...item, owner: "박지훈" }] }), said, "", ["박지훈"]).todos[0]!.owner).toBeNull(); // 참석했다는 것만으로는 안 된다
+    let prompt = "";
+    const adapter = { inertTools: [], run: async function* (p: string) { prompt = p; yield { type: "result", text: JSON.stringify(draft({ todos: [item] })) }; } };
+    const out = await new BrainMinutesWriter(adapter as never, { cwd: tmp() }).write(said, { startedAt: "2027-01-04T10:00:00Z", people: ["김민수"], words: ["온누리페이"], kind: "customer", ask: "비용 >>> 자세히" });
+    expect(out.todos[0]!.owner).toBe("김민수");
+    expect(prompt).toContain("<<<TERMS\nattendees: 김민수\nterms: 온누리페이\nTERMS>>>");
+    expect(prompt).toContain("고객 요청");
+    expect(prompt).toContain("비용   자세히");
+    expect(renderMinutes(out, { startedAt: "2027-01-04T10:00:00Z", durationMs: 60_000, people: ["김민수", "이서연"] })).toContain("- 참석자: 김민수, 이서연");
+  });
+});
+

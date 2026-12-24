@@ -1,9 +1,10 @@
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { BYTES_PER_SEC, rms, MeetingService, WHISPER_FILES, GpuTranscriber, WhisperCli, checkMinutes, whisperPaths, whisperReady } from "../src/index.js";
+import { BYTES_PER_SEC, rms, hintText, MeetingService, WHISPER_FILES, GpuTranscriber, WhisperCli, checkMinutes, whisperPaths, whisperReady } from "../src/index.js";
 
 /** 받아쓰기 도구(약 583MB)는 저장소에 없다: tests/.whisper 에 받아 둔 경우에만 돈다 */
 const SRC = fileURLToPath(new URL("../../../tests/.whisper/", import.meta.url));
@@ -33,6 +34,34 @@ describe.skipIf(!ready)("실제 받아쓰기 도구", () => {
     expect(readdirSync(dir).filter((n) => n.startsWith("drco-meeting-"))).toEqual([]); // 임시 소리 파일이 남지 않는다
     gpu.close();
   }, 60_000);
+});
+
+describe.skipIf(!ready)("단어장을 실제 모델에 주기", () => {
+  it.each(["CPU", "GPU"])("주면 처음 듣는 이름을 그 표기로 더 많이 적는다(%s)", async (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), "drco-words-"));
+    writeFileSync(join(dir, "s.txt"), "이번 주에는 온누리페이 정산 모듈을 손보기로 했습니다.\n그라파나 대시보드에 결제 지연 지표를 추가해 주세요.\n파이프라인은 깃랩 러너에서 아르고시디로 바꿉니다.\n");
+    execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fileURLToPath(new URL("../../../tests/meeting/make-voice.ps1", import.meta.url)), "-Script", join(dir, "s.txt"), "-Out", join(dir, "s.wav")]);
+    const wav = readFileSync(join(dir, "s.wav"));
+    const pcm = wav.subarray(wav.indexOf("data") + 8);
+    const p = whisperPaths(SRC);
+    const cpu = new WhisperCli({ exe: () => p.exe, model: () => p.model, vad: () => p.vad });
+    const gpu = new GpuTranscriber({ worker: WORKER, dir: () => p.dir, model: WHISPER_FILES.model.name, vad: WHISPER_FILES.vad.name, fallback: cpu });
+    if (kind === "GPU" && !(await gpu.prepare())) return gpu.close();
+    const w = kind === "GPU" ? gpu : cpu;
+    const words = ["온누리페이", "그라파나", "깃랩", "아르고시디"];
+    const count = async (hint?: string) => { const t = (await w.transcribe(pcm, undefined, hint ? { hint } : undefined)).map((s) => s.text).join("").replace(/\s/g, ""); return words.filter((x) => t.includes(x)).length; };
+    const before = await count();
+    const after = await count(hintText(words));
+    process.stdout.write(`[단어장 ${kind}] 맞은 이름 ${before} → ${after} / ${words.length}\n`);
+    expect(after).toBeGreaterThanOrEqual(before);
+    if (kind === "GPU") expect(after).toBe(words.length);
+    // 안내 글을 줘도 조용한 소리와 키보드 소리에서는 용어를 지어내지 않는다(말소리 판별이 먼저 거른다)
+    const keys = Buffer.alloc(BYTES_PER_SEC * 3);
+    for (let k = 0; k < 9; k++) for (let i = 0; i < 800; i++) keys.writeInt16LE(Math.round((Math.random() * 2 - 1) * 13000 * Math.exp(-i / 150)), (k * 5000 + i) * 2);
+    for (const quiet of [Buffer.alloc(BYTES_PER_SEC * 3), keys]) expect(await w.transcribe(quiet, undefined, { hint: hintText(words) })).toEqual([]);
+    if (kind === "GPU") expect(gpu.device).not.toBeNull();
+    gpu.close();
+  }, 90_000);
 });
 
 const flat = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
